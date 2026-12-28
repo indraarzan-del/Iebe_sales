@@ -1,0 +1,219 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Profil toko, target harian, dan catatan eksekutif per channel.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "UID pengguna Firebase Auth." },
+        "storeName": { "type": "string", "description": "Nama bisnis atau laporan." },
+        "displayName": { "type": "string", "description": "Nama pemilik akun." },
+        "dailyTarget": { "type": "integer", "description": "Target omzet harian dalam Rupiah." },
+        "ramayanaNote": { "type": "string", "description": "Catatan analisis channel Ramayana dkk." },
+        "matahariNote": { "type": "string", "description": "Catatan analisis channel Matahari." },
+        "ownerEmail": { "type": "string", "description": "Email Google pemilik workspace (Owner)." },
+        "spgEmails": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Daftar email Google SPG yang diizinkan menginput penjualan, terima barang, dan mutasi."
+        },
+        "spgStoreMap": {
+          "type": "object",
+          "description": "Pemetaan email Google SPG/SPV/Gudang (huruf kecil) ke satu ID toko (string, legacy) atau array beberapa ID toko (misal [\"R100\", \"R21\"]) untuk membatasi akses baca/tulis hanya ke toko-toko tersebut."
+        },
+        "spgRoleMap": {
+          "type": "object",
+          "description": "Pemetaan email Google (huruf kecil) ke peran akses: \"SPG\" (penjualan & stok) atau \"GUDANG\" (khusus kirim mutasi & terima retur; tanpa input penjualan harian)."
+        },
+        "gudangInitialStock": {
+          "type": "integer",
+          "description": "Stok awal gudang pusat (HO) dalam pcs yang diatur oleh Admin/Owner."
+        },
+        "createdAt": { "type": "string", "format": "date-time", "description": "FieldValue.serverTimestamp()" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "FieldValue.serverTimestamp()" }
+      },
+      "required": ["userId", "storeName", "createdAt", "updatedAt"]
+    },
+    "SpgInvite": {
+      "title": "SpgInvite",
+      "description": "Pemetaan email SPG ke workspace Owner (dan opsional ID toko tertentu seperti R100) agar SPG otomatis terhubung saat login Google.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "description": "UID pemilik workspace (Owner)." },
+        "ownerEmail": { "type": "string", "description": "Email Google pemilik workspace." },
+        "spgEmail": { "type": "string", "description": "Email Google SPG (huruf kecil)." },
+        "assignedStoreId": { "type": "string", "description": "ID toko utama/pertama untuk kompatibilitas mundur (opsional; kosong = semua toko)." },
+        "assignedStoreIds": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Daftar ID toko tempat SPG/SPV/Gudang diizinkan membaca/menginput (opsional; kosong = semua toko, maks 30)."
+        },
+        "role": {
+          "type": "string",
+          "enum": ["SPG", "GUDANG"],
+          "description": "Peran akses akun undangan (default SPG jika kosong)."
+        },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "spgEmail", "createdAt", "updatedAt"]
+    },
+    "StoreOutlet": {
+      "title": "StoreOutlet",
+      "description": "Daftar masing-masing toko/gerai di bawah channel Ramayana dkk atau Matahari untuk input SPG.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "UID pemilik data." },
+        "channel": { "type": "string", "enum": ["RAMAYANA", "MATAHARI"], "description": "Channel induk toko." },
+        "name": { "type": "string", "description": "Nama toko/gerai (misal: Ramayana Depok)." },
+        "spgName": { "type": "string", "description": "Nama SPG penanggung jawab (opsional)." },
+        "city": { "type": "string", "description": "Kota/lokasi toko (opsional)." },
+        "initialStock": { "type": "integer", "description": "Total stok awal toko dalam pcs (jumlah reguler/lama + baru)." },
+        "initialStockRegular": { "type": "integer", "description": "Stok awal barang reguler/lama dalam pcs (opsional)." },
+        "initialStockNew": { "type": "integer", "description": "Stok awal barang baru dalam pcs (opsional)." },
+        "targetRevenue": { "type": "integer", "description": "Target penjualan bulanan toko dalam Rupiah (opsional)." },
+        "targetQty": { "type": "integer", "description": "Target kuantitas penjualan toko dalam pcs (opsional)." },
+        "active": { "type": "boolean", "description": "Status aktif toko untuk pelaporan harian." },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "channel", "name", "active", "createdAt", "updatedAt"]
+    },
+    "MonthlySheetRow": {
+      "title": "MonthlySheetRow",
+      "description": "Satu baris rekap penjualan bulanan multi-tahun (2024-2027) per channel.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "UID pengguna pemilik data." },
+        "channel": { "type": "string", "enum": ["RAMAYANA", "MATAHARI"], "description": "Kode channel toko." },
+        "monthIndex": { "type": "integer", "description": "Indeks bulan 1 (Januari) sampai 12 (Desember)." },
+        "monthName": { "type": "string", "description": "Nama bulan kapital (JANUARI..DESEMBER)." },
+        "qty2024": { "type": "integer" },
+        "rev2024": { "type": "integer" },
+        "qty2025": { "type": "integer" },
+        "rev2025": { "type": "integer" },
+        "qty2026": { "type": "integer" },
+        "rev2026": { "type": "integer" },
+        "qty2027": { "type": "integer" },
+        "rev2027": { "type": "integer" },
+        "tag2025": { "type": "string", "description": "Label opsional seperti PRJ." },
+        "tag2026": { "type": "string", "description": "Label opsional seperti PRJ." },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "userId", "channel", "monthIndex", "monthName",
+        "qty2024", "rev2024", "qty2025", "rev2025",
+        "qty2026", "rev2026", "qty2027", "rev2027",
+        "createdAt", "updatedAt"
+      ]
+    },
+    "DailySaleEntry": {
+      "title": "DailySaleEntry",
+      "description": "Pencatatan penjualan harian per toko/channel oleh SPG.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "channel": { "type": "string", "enum": ["RAMAYANA", "MATAHARI"] },
+        "storeId": { "type": "string", "description": "ID toko jika diinput per toko (opsional)." },
+        "storeName": { "type": "string", "description": "Nama toko saat input (opsional)." },
+        "spgName": { "type": "string", "description": "Nama SPG pengisi laporan (opsional)." },
+        "dateKey": { "type": "string", "description": "Tanggal YYYY-MM-DD." },
+        "year": { "type": "integer" },
+        "monthIndex": { "type": "integer" },
+        "qty": { "type": "integer" },
+        "unitPrice": { "type": "integer", "description": "Harga satuan sebelum diskon dalam Rupiah (opsional)." },
+        "discountLabel": { "type": "string", "description": "Label promo diskon (misal 20%, 30%, 50%, 60%, 10+20%, 50+20%)." },
+        "discountAmount": { "type": "integer", "description": "Nominal potongan diskon dalam Rupiah (opsional)." },
+        "productCategory": { "type": "string", "enum": ["SP", "H1", "COUNTER", "NEW_PRODUCT"], "description": "Kategori produk terjual." },
+        "stockBucket": { "type": "string", "enum": ["REGULAR", "NEW"], "description": "Sumber stok yang otomatis berkurang (REGULAR = barang reguler/lama, NEW = barang baru)." },
+        "revenue": { "type": "integer", "description": "Total harga bersih setelah potong diskon (Rp)." },
+        "status": { "type": "string", "enum": ["ACTUAL", "PRJ"] },
+        "note": { "type": "string" },
+        "submittedByEmail": { "type": "string", "description": "Email Google penginput transaksi." },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "userId", "channel", "dateKey", "year", "monthIndex",
+        "qty", "revenue", "status", "createdAt", "updatedAt"
+      ]
+    },
+    "StockMovement": {
+      "title": "StockMovement",
+      "description": "Catatan penerimaan gudang (barang baru/reguler), mutasi antar toko (masuk/keluar), dan retur ke HO (barang baru/lama).",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "storeId": { "type": "string" },
+        "storeName": { "type": "string" },
+        "channel": { "type": "string", "enum": ["RAMAYANA", "MATAHARI"] },
+        "dateKey": { "type": "string", "description": "YYYY-MM-DD" },
+        "year": { "type": "integer" },
+        "monthIndex": { "type": "integer" },
+        "type": {
+          "type": "string",
+          "enum": ["STOK_AWAL", "IN_NEW", "IN_REGULAR", "TRANSFER_IN", "TRANSFER_OUT", "RETURN_NEW", "RETURN_OLD"]
+        },
+        "sku": { "type": "string", "description": "Kode SKU atau nama produk untuk stok awal gudang (opsional)." },
+        "stockBucket": { "type": "string", "enum": ["REGULAR", "NEW"], "description": "Kelompok stok (REGULAR = reguler/lama, NEW = barang baru)." },
+        "productCategory": { "type": "string", "enum": ["SP", "H1", "COUNTER", "NEW_PRODUCT"], "description": "Kategori produk." },
+        "unitPrice": { "type": "integer", "description": "Harga satuan dalam Rupiah (opsional)." },
+        "subtotal": { "type": "integer", "description": "Subtotal nilai barang dalam Rupiah (opsional)." },
+        "qty": { "type": "integer" },
+        "counterpartStoreId": { "type": "string", "description": "ID toko tujuan/asal pada mutasi antar toko." },
+        "counterpartStoreName": { "type": "string", "description": "Nama toko tujuan/asal pada mutasi antar toko." },
+        "note": { "type": "string" },
+        "status": {
+          "type": "string",
+          "enum": ["PENDING", "CONFIRMED", "DISPUTED", "REJECTED"],
+          "description": "Status konfirmasi penerimaan cabang (PENDING = menunggu SPG, CONFIRMED = sesuai, DISPUTED = selisih, REJECTED = ditolak)."
+        },
+        "quantitySent": { "type": "integer", "description": "Jumlah dikirim dari gudang/admin dalam pcs." },
+        "quantityReceived": { "type": "integer", "description": "Jumlah aktual diterima SPG cabang dalam pcs." },
+        "previousStock": { "type": "integer", "description": "Stok cabang sebelum konfirmasi." },
+        "finalStock": { "type": "integer", "description": "Stok cabang setelah konfirmasi." },
+        "referenceNo": { "type": "string", "description": "Nomor Surat Jalan pengiriman." },
+        "sentBy": { "type": "string", "description": "Email pengirim (Admin/Gudang)." },
+        "sentAt": { "type": "string", "format": "date-time" },
+        "confirmedBy": { "type": "string", "description": "Email SPG/Admin yang mengonfirmasi atau menolak." },
+        "confirmedAt": { "type": "string", "format": "date-time" },
+        "confirmationNote": { "type": "string", "description": "Alasan wajib saat selisih (DISPUTED) atau ditolak (REJECTED)." },
+        "pairedTransferOutId": { "type": "string", "description": "ID dokumen TRANSFER_OUT pasangan dari gudang/cabang asal." },
+        "submittedByEmail": { "type": "string", "description": "Email Google penginput pergerakan stok." },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "userId", "storeId", "storeName", "channel", "dateKey",
+        "year", "monthIndex", "type", "qty", "createdAt", "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "UserProfile" },
+      "description": "Profil laporan, target harian, dan catatan eksekutif."
+    },
+    "/users/{userId}/stores/{storeId}": {
+      "schema": { "$ref": "StoreOutlet" },
+      "description": "Master daftar toko/gerai beserta nama SPG, target penjualan, dan stok awal."
+    },
+    "/users/{userId}/monthly_sheets/{rowId}": {
+      "schema": { "$ref": "MonthlySheetRow" },
+      "description": "Data tabel penjualan bulanan multi-tahun (RAMAYANA dkk & MATAHARI)."
+    },
+    "/users/{userId}/daily_sales/{entryId}": {
+      "schema": { "$ref": "DailySaleEntry" },
+      "description": "Catatan transaksi penjualan harian per toko/tanggal yang diisi SPG."
+    },
+    "/users/{userId}/stock_movements/{movementId}": {
+      "schema": { "$ref": "StockMovement" },
+      "description": "Riwayat penerimaan gudang, mutasi antar toko, dan retur ke HO per toko."
+    },
+    "/spg_invites/{inviteId}": {
+      "schema": { "$ref": "SpgInvite" },
+      "description": "Undangan akses SPG untuk menemukan workspace Owner secara aman."
+    }
+  }
+}

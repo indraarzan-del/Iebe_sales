@@ -1,0 +1,8 @@
+{
+  "name": "IE-BE Sales",
+  "description": "Aplikasi pencatatan penjualan harian, katalog produk, dan laporan omzet otomatis.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

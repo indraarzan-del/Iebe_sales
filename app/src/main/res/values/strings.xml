@@ -1,0 +1,17 @@
+<resources>
+    <string name="app_name">IE-BE Sales</string>
+    <string name="tagline">Dashboard penjualan harian &amp; rekap multi-tahun Ramayana dkk dan Matahari.</string>
+    <string name="sign_in_google">Masuk dengan Google</string>
+    <string name="sign_in_subtitle">Akses aplikasi dikunci khusus untuk email Owner, SPG/SPV &amp; Gudang yang sudah terdaftar.</string>
+    <string name="tab_spg_home">Toko Induk</string>
+    <string name="tab_gudang_home">Gudang</string>
+    <string name="tab_home">Dashboard</string>
+    <string name="tab_daily">Input</string>
+    <string name="tab_sheet">Sheet</string>
+    <string name="tab_analytics">Analitik</string>
+    <string name="store_settings">Pengaturan &amp; Catatan</string>
+    <string name="sign_out">Keluar Akun</string>
+    <string name="cancel">Batal</string>
+    <string name="delete">Hapus</string>
+    <string name="save">Simpan</string>
+</resources>

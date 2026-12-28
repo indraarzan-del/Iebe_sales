@@ -1,0 +1,556 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function hasVerifiedEmail() {
+      return isSignedIn() &&
+             request.auth.token.email is string &&
+             request.auth.token.email_verified == true;
+    }
+
+    function authEmailLower() {
+      return request.auth.token.email.lower();
+    }
+
+    function isAppOwnerAccount() {
+      return hasVerifiedEmail() &&
+             authEmailLower() == 'indraarzan@gmail.com';
+    }
+
+    function isOwner(userId) {
+      return isAppOwnerAccount() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string &&
+             id.size() >= 1 &&
+             id.size() <= 128 &&
+             id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidTimestamp(ts) {
+      return ts is timestamp && ts <= request.time;
+    }
+
+    function ownerDoc(ownerUid) {
+      return get(/databases/$(database)/documents/users/$(ownerUid)).data;
+    }
+
+    function isAssignedSpgDoc(d, e) {
+      return 'spgEmails' in d &&
+             d.spgEmails is list &&
+             (!('ownerEmail' in d) || d.ownerEmail == 'indraarzan@gmail.com') &&
+             e in d.spgEmails;
+    }
+
+    function hasSpgStoreRestrictionDoc(d, e) {
+      return 'spgStoreMap' in d &&
+             d.spgStoreMap is map &&
+             e in d.spgStoreMap &&
+             ((d.spgStoreMap[e] is string && d.spgStoreMap[e].size() > 0) ||
+              (d.spgStoreMap[e] is list && d.spgStoreMap[e].size() > 0));
+    }
+
+    function canAccessStoreDoc(d, e, storeId) {
+      return !hasSpgStoreRestrictionDoc(d, e) ||
+             (isGudangDoc(d, e) && (storeId == 'HO' || storeId == 'GUDANG_HO')) ||
+             (d.spgStoreMap[e] is list
+               ? storeId in d.spgStoreMap[e]
+               : storeId == d.spgStoreMap[e]);
+    }
+
+    function isGudangDoc(d, e) {
+      return 'spgRoleMap' in d &&
+             d.spgRoleMap is map &&
+             e in d.spgRoleMap &&
+             d.spgRoleMap[e] == 'GUDANG';
+    }
+
+    function isAssignedSpg(ownerUid) {
+      return hasVerifiedEmail() &&
+             exists(/databases/$(database)/documents/users/$(ownerUid)) &&
+             isAssignedSpgDoc(ownerDoc(ownerUid), authEmailLower());
+    }
+
+    function hasSpgStoreRestriction(ownerUid) {
+      return hasSpgStoreRestrictionDoc(ownerDoc(ownerUid), authEmailLower());
+    }
+
+    function spgAssignedStoreIds(ownerUid) {
+      let d = ownerDoc(ownerUid);
+      let e = authEmailLower();
+      return hasSpgStoreRestrictionDoc(d, e)
+        ? (d.spgStoreMap[e] is list ? d.spgStoreMap[e] : [d.spgStoreMap[e]])
+        : [];
+    }
+
+    function isUnrestrictedSpg(ownerUid) {
+      let e = authEmailLower();
+      let d = ownerDoc(ownerUid);
+      return hasVerifiedEmail() &&
+             exists(/databases/$(database)/documents/users/$(ownerUid)) &&
+             isAssignedSpgDoc(d, e) &&
+             !hasSpgStoreRestrictionDoc(d, e);
+    }
+
+    function isAssignedSalesSpg(ownerUid) {
+      let e = authEmailLower();
+      let d = ownerDoc(ownerUid);
+      return hasVerifiedEmail() &&
+             exists(/databases/$(database)/documents/users/$(ownerUid)) &&
+             isAssignedSpgDoc(d, e) &&
+             !isGudangDoc(d, e);
+    }
+
+    function canSpgAccessStore(ownerUid, storeId) {
+      let e = authEmailLower();
+      let d = ownerDoc(ownerUid);
+      return hasVerifiedEmail() &&
+             exists(/databases/$(database)/documents/users/$(ownerUid)) &&
+             isAssignedSpgDoc(d, e) &&
+             canAccessStoreDoc(d, e, storeId);
+    }
+
+    function canCreateDailySaleForMember(ownerUid, data) {
+      let e = authEmailLower();
+      let d = ownerDoc(ownerUid);
+      return hasVerifiedEmail() &&
+             exists(/databases/$(database)/documents/users/$(ownerUid)) &&
+             isAssignedSpgDoc(d, e) &&
+             !isGudangDoc(d, e) &&
+             (!hasSpgStoreRestrictionDoc(d, e) ||
+              (('storeId' in data) && canAccessStoreDoc(d, e, data.storeId))) &&
+             (!('submittedByEmail' in data) || data.submittedByEmail == e);
+    }
+
+    function canCreateStockMovementForMember(ownerUid, data) {
+      let e = authEmailLower();
+      let d = ownerDoc(ownerUid);
+      return hasVerifiedEmail() &&
+             exists(/databases/$(database)/documents/users/$(ownerUid)) &&
+             isAssignedSpgDoc(d, e) &&
+             canAccessStoreDoc(d, e, data.storeId) &&
+             (!('submittedByEmail' in data) || data.submittedByEmail == e) &&
+             (isGudangDoc(d, e)
+               ? (data.type in ['TRANSFER_IN', 'TRANSFER_OUT', 'RETURN_NEW', 'RETURN_OLD', 'OUT_RETURN', 'IN_NEW', 'IN_REGULAR'] ||
+                  (data.type == 'STOK_AWAL' && data.storeId in ['HO', 'GUDANG_HO']))
+               : data.type in ['IN_NEW', 'IN_REGULAR', 'TRANSFER_IN', 'TRANSFER_OUT', 'OUT_RETURN']);
+    }
+
+    function canManageGudangStokAwal(ownerUid) {
+      let e = request.auth.token.email.lower();
+      let d = get(/databases/$(database)/documents/users/$(ownerUid)).data;
+      return isSignedIn() &&
+             request.auth.token.email is string &&
+             request.auth.token.email_verified == true &&
+             e in d.spgEmails &&
+             'spgRoleMap' in d && d.spgRoleMap[e] == 'GUDANG' &&
+             incoming().storeId in ['HO', 'GUDANG_HO'] &&
+             incoming().diff(existing()).affectedKeys().hasOnly([
+               'dateKey', 'year', 'monthIndex', 'sku', 'productCategory',
+               'stockBucket', 'qty', 'note', 'submittedByEmail', 'updatedAt'
+             ]) &&
+             incoming().dateKey is string && incoming().dateKey.size() == 10 &&
+             incoming().qty is int && incoming().qty >= 0 && incoming().qty <= 10000000 &&
+             (!('sku' in incoming()) || (incoming().sku is string && incoming().sku.size() <= 80)) &&
+             (!('note' in incoming()) || (incoming().note is string && incoming().note.size() <= 200)) &&
+             (!('submittedByEmail' in incoming()) || incoming().submittedByEmail == e);
+    }
+
+    function canConfirmStockMovementAsSpg(ownerUid) {
+      let e = request.auth.token.email.lower();
+      let d = get(/databases/$(database)/documents/users/$(ownerUid)).data;
+      return isSignedIn() &&
+             request.auth.token.email is string &&
+             request.auth.token.email_verified == true &&
+             e in d.spgEmails &&
+             (!('spgRoleMap' in d) || !(e in d.spgRoleMap) || d.spgRoleMap[e] != 'GUDANG') &&
+             (!('spgStoreMap' in d) || !(e in d.spgStoreMap) ||
+              (d.spgStoreMap[e] is list
+                ? existing().storeId in d.spgStoreMap[e]
+                : existing().storeId == d.spgStoreMap[e])) &&
+             incoming().diff(existing()).affectedKeys().hasOnly([
+               'status', 'quantityReceived', 'qty', 'previousStock', 'finalStock',
+               'confirmedBy', 'confirmedAt', 'confirmationNote', 'updatedAt'
+             ]) &&
+             incoming().status in ['CONFIRMED', 'DISPUTED', 'REJECTED'] &&
+             incoming().quantityReceived is int &&
+             incoming().qty is int &&
+             incoming().qty >= 1 && incoming().qty <= 10000000 &&
+             (!('previousStock' in incoming()) || (incoming().previousStock is int && incoming().previousStock >= -100000000 && incoming().previousStock <= 100000000)) &&
+             (!('finalStock' in incoming()) || (incoming().finalStock is int && incoming().finalStock >= -100000000 && incoming().finalStock <= 100000000)) &&
+             incoming().confirmedBy == e &&
+             isValidTimestamp(incoming().confirmedAt) &&
+             (!('confirmationNote' in incoming()) || (incoming().confirmationNote is string && incoming().confirmationNote.size() <= 300)) &&
+             (
+               (incoming().status == 'CONFIRMED' &&
+                incoming().quantityReceived == (('quantitySent' in existing() && existing().quantitySent > 0) ? existing().quantitySent : existing().qty) &&
+                incoming().qty == incoming().quantityReceived) ||
+               (incoming().status == 'DISPUTED' &&
+                incoming().quantityReceived >= 1 &&
+                incoming().quantityReceived <= 10000000 &&
+                incoming().qty == incoming().quantityReceived &&
+                ('confirmationNote' in incoming()) &&
+                incoming().confirmationNote.size() >= 3) ||
+               (incoming().status == 'REJECTED' &&
+                incoming().quantityReceived == 0 &&
+                incoming().qty == existing().qty &&
+                ('confirmationNote' in incoming()) &&
+                incoming().confirmationNote.size() >= 3)
+             );
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.storeName is string &&
+             data.storeName.size() >= 1 &&
+             data.storeName.size() <= 60 &&
+             (!('displayName' in data) || (data.displayName is string && data.displayName.size() <= 80)) &&
+             (!('dailyTarget' in data) || (data.dailyTarget is int && data.dailyTarget >= 0 && data.dailyTarget <= 100000000000)) &&
+             (!('ramayanaNote' in data) || (data.ramayanaNote is string && data.ramayanaNote.size() <= 500)) &&
+             (!('matahariNote' in data) || (data.matahariNote is string && data.matahariNote.size() <= 500)) &&
+             (!('ownerEmail' in data) || (data.ownerEmail is string && data.ownerEmail.size() <= 120)) &&
+             (!('spgEmails' in data) || (data.spgEmails is list && data.spgEmails.size() <= 50)) &&
+             (!('spgStoreMap' in data) || (data.spgStoreMap is map && data.spgStoreMap.size() <= 50)) &&
+             (!('spgRoleMap' in data) || (data.spgRoleMap is map && data.spgRoleMap.size() <= 50)) &&
+             (!('gudangInitialStock' in data) || (data.gudangInitialStock is int && data.gudangInitialStock >= 0 && data.gudangInitialStock <= 100000000));
+    }
+
+    function isValidSpgInvite(data) {
+      return data.ownerUid is string &&
+             data.ownerUid.size() >= 1 &&
+             data.ownerUid.size() <= 128 &&
+             data.spgEmail is string &&
+             data.spgEmail.size() >= 3 &&
+             data.spgEmail.size() <= 120 &&
+             data.spgEmail == data.spgEmail.lower() &&
+             (!('ownerEmail' in data) || (data.ownerEmail is string && data.ownerEmail.size() <= 120)) &&
+             (!('assignedStoreId' in data) || (data.assignedStoreId is string && (data.assignedStoreId == '' || isValidId(data.assignedStoreId)))) &&
+             (!('assignedStoreIds' in data) || (data.assignedStoreIds is list && data.assignedStoreIds.size() <= 30)) &&
+             (!('role' in data) || data.role in ['SPG', 'GUDANG']);
+    }
+
+    function isValidStore(data, userId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.channel in ['RAMAYANA', 'MATAHARI'] &&
+             data.name is string &&
+             data.name.size() >= 1 &&
+             data.name.size() <= 60 &&
+             data.active is bool &&
+             (!('spgName' in data) || (data.spgName is string && data.spgName.size() <= 60)) &&
+             (!('city' in data) || (data.city is string && data.city.size() <= 40)) &&
+             (!('contactEmail' in data) || (data.contactEmail is string && data.contactEmail.size() <= 120)) &&
+             (!('contactPhone' in data) || (data.contactPhone is string && data.contactPhone.size() <= 30)) &&
+             (!('initialStock' in data) || (data.initialStock is int && data.initialStock >= 0 && data.initialStock <= 100000000)) &&
+             (!('initialStockRegular' in data) || (data.initialStockRegular is int && data.initialStockRegular >= 0 && data.initialStockRegular <= 100000000)) &&
+             (!('initialStockNew' in data) || (data.initialStockNew is int && data.initialStockNew >= 0 && data.initialStockNew <= 100000000)) &&
+             (!('targetRevenue' in data) || (data.targetRevenue is int && data.targetRevenue >= 0 && data.targetRevenue <= 1000000000000)) &&
+             (!('targetQty' in data) || (data.targetQty is int && data.targetQty >= 0 && data.targetQty <= 100000000));
+    }
+
+    function isValidMonthlyRow(data, userId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.channel in ['RAMAYANA', 'MATAHARI'] &&
+             data.monthIndex is int &&
+             data.monthIndex >= 1 &&
+             data.monthIndex <= 12 &&
+             data.monthName is string &&
+             data.monthName.size() >= 3 &&
+             data.monthName.size() <= 20 &&
+             data.qty2024 is int && data.qty2024 >= 0 && data.qty2024 <= 100000000 &&
+             data.rev2024 is int && data.rev2024 >= 0 && data.rev2024 <= 1000000000000 &&
+             data.qty2025 is int && data.qty2025 >= 0 && data.qty2025 <= 100000000 &&
+             data.rev2025 is int && data.rev2025 >= 0 && data.rev2025 <= 1000000000000 &&
+             data.qty2026 is int && data.qty2026 >= 0 && data.qty2026 <= 100000000 &&
+             data.rev2026 is int && data.rev2026 >= 0 && data.rev2026 <= 1000000000000 &&
+             data.qty2027 is int && data.qty2027 >= 0 && data.qty2027 <= 100000000 &&
+             data.rev2027 is int && data.rev2027 >= 0 && data.rev2027 <= 1000000000000 &&
+             (!('tag2025' in data) || (data.tag2025 is string && data.tag2025.size() <= 16)) &&
+             (!('tag2026' in data) || (data.tag2026 is string && data.tag2026.size() <= 16));
+    }
+
+    function isValidDailyEntry(data, userId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.channel in ['RAMAYANA', 'MATAHARI'] &&
+             data.dateKey is string &&
+             data.dateKey.size() == 10 &&
+             data.dateKey.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+             data.year is int && data.year >= 2024 && data.year <= 2030 &&
+             data.monthIndex is int && data.monthIndex >= 1 && data.monthIndex <= 12 &&
+             data.qty is int && data.qty >= 0 && data.qty <= 10000000 &&
+             (!('unitPrice' in data) || (data.unitPrice is int && data.unitPrice >= 0 && data.unitPrice <= 100000000000)) &&
+             (!('discountLabel' in data) || (data.discountLabel is string && data.discountLabel.size() <= 20)) &&
+             (!('discountAmount' in data) || (data.discountAmount is int && data.discountAmount >= 0 && data.discountAmount <= 100000000000)) &&
+             (!('productCategory' in data) || (data.productCategory in ['SP', 'H1', 'COUNTER', 'NEW_PRODUCT'])) &&
+             (!('stockBucket' in data) || (data.stockBucket in ['REGULAR', 'NEW'])) &&
+             data.revenue is int && data.revenue >= 0 && data.revenue <= 100000000000 &&
+             data.status in ['ACTUAL', 'PRJ'] &&
+             (!('storeId' in data) || (data.storeId is string && data.storeId.size() <= 128)) &&
+             (!('storeName' in data) || (data.storeName is string && data.storeName.size() <= 60)) &&
+             (!('spgName' in data) || (data.spgName is string && data.spgName.size() <= 60)) &&
+             (!('note' in data) || (data.note is string && data.note.size() <= 200)) &&
+             (!('submittedByEmail' in data) || (data.submittedByEmail is string && data.submittedByEmail.size() <= 120));
+    }
+
+    function isValidStockMovement(data, userId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.storeId is string && data.storeId.size() >= 1 && data.storeId.size() <= 128 &&
+             data.storeName is string && data.storeName.size() >= 1 && data.storeName.size() <= 60 &&
+             data.channel in ['RAMAYANA', 'MATAHARI'] &&
+             data.dateKey is string &&
+             data.dateKey.size() == 10 &&
+             data.dateKey.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+             data.year is int && data.year >= 2024 && data.year <= 2030 &&
+             data.monthIndex is int && data.monthIndex >= 1 && data.monthIndex <= 12 &&
+             data.type in ['STOK_AWAL', 'IN_NEW', 'IN_REGULAR', 'TRANSFER_IN', 'TRANSFER_OUT', 'RETURN_NEW', 'RETURN_OLD', 'OUT_RETURN'] &&
+             (!('sku' in data) || (data.sku is string && data.sku.size() <= 80)) &&
+             (!('stockBucket' in data) || (data.stockBucket in ['REGULAR', 'NEW'])) &&
+             data.qty is int &&
+             ((data.type == 'STOK_AWAL' && data.qty >= 0 && data.qty <= 10000000) ||
+              (data.type != 'STOK_AWAL' && data.qty >= 1 && data.qty <= 10000000)) &&
+             (!('counterpartStoreId' in data) || (data.counterpartStoreId is string && data.counterpartStoreId.size() <= 128)) &&
+             (!('counterpartStoreName' in data) || (data.counterpartStoreName is string && data.counterpartStoreName.size() <= 60)) &&
+             (!('productCategory' in data) || (data.productCategory in ['SP', 'H1', 'COUNTER', 'NEW_PRODUCT'])) &&
+             (!('unitPrice' in data) || (data.unitPrice is int && data.unitPrice >= 0 && data.unitPrice <= 100000000000)) &&
+             (!('subtotal' in data) || (data.subtotal is int && data.subtotal >= 0 && data.subtotal <= 100000000000)) &&
+             (!('note' in data) || (data.note is string && data.note.size() <= 200)) &&
+             (!('status' in data) || (data.status in ['PENDING', 'CONFIRMED', 'DISPUTED', 'REJECTED'])) &&
+             (!('quantitySent' in data) || (data.quantitySent is int && data.quantitySent >= 0 && data.quantitySent <= 10000000)) &&
+             (!('quantityReceived' in data) || (data.quantityReceived is int && data.quantityReceived >= 0 && data.quantityReceived <= 10000000)) &&
+             (!('previousStock' in data) || (data.previousStock is int && data.previousStock >= -100000000 && data.previousStock <= 100000000)) &&
+             (!('finalStock' in data) || (data.finalStock is int && data.finalStock >= -100000000 && data.finalStock <= 100000000)) &&
+             (!('referenceNo' in data) || (data.referenceNo is string && data.referenceNo.size() <= 60)) &&
+             (!('sentBy' in data) || (data.sentBy is string && data.sentBy.size() <= 120)) &&
+             (!('sentAt' in data) || isValidTimestamp(data.sentAt)) &&
+             (!('confirmedBy' in data) || (data.confirmedBy is string && data.confirmedBy.size() <= 120)) &&
+             (!('confirmedAt' in data) || isValidTimestamp(data.confirmedAt)) &&
+             (!('confirmationNote' in data) || (data.confirmationNote is string && data.confirmationNote.size() <= 300)) &&
+             (!('pairedTransferOutId' in data) || (data.pairedTransferOutId is string && data.pairedTransferOutId.size() <= 128)) &&
+             (!('submittedByEmail' in data) || (data.submittedByEmail is string && data.submittedByEmail.size() <= 120));
+    }
+
+    match /spg_invites/{inviteId} {
+      allow get: if isSignedIn() &&
+                    isValidId(inviteId) &&
+                    ((isAppOwnerAccount() && existing().ownerUid == request.auth.uid) ||
+                     (hasVerifiedEmail() && existing().spgEmail == authEmailLower()));
+      allow list: if isSignedIn() &&
+                     ((isAppOwnerAccount() && existing().ownerUid == request.auth.uid) ||
+                      (hasVerifiedEmail() && existing().spgEmail == authEmailLower()));
+      allow create: if isAppOwnerAccount() &&
+                       isValidId(inviteId) &&
+                       incoming().keys().hasAll(['ownerUid', 'spgEmail', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['ownerUid', 'ownerEmail', 'spgEmail', 'assignedStoreId', 'assignedStoreIds', 'role', 'createdAt', 'updatedAt']) &&
+                       incoming().ownerUid == request.auth.uid &&
+                       isValidTimestamp(incoming().createdAt) &&
+                       isValidTimestamp(incoming().updatedAt) &&
+                       isValidSpgInvite(incoming());
+      allow update: if isAppOwnerAccount() &&
+                       isValidId(inviteId) &&
+                       existing().ownerUid == request.auth.uid &&
+                       incoming().ownerUid == existing().ownerUid &&
+                       incoming().createdAt == existing().createdAt &&
+                       isValidTimestamp(incoming().updatedAt) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['ownerEmail', 'spgEmail', 'assignedStoreId', 'assignedStoreIds', 'role', 'updatedAt']) &&
+                       isValidSpgInvite(incoming());
+      allow delete: if isAppOwnerAccount() &&
+                       isValidId(inviteId) &&
+                       existing().ownerUid == request.auth.uid;
+    }
+
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAssignedSpg(userId));
+      allow list: if false;
+
+      allow create: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       incoming().keys().hasAll(['userId', 'storeName', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'storeName', 'displayName', 'dailyTarget', 'ramayanaNote', 'matahariNote', 'ownerEmail', 'spgEmails', 'spgStoreMap', 'spgRoleMap', 'gudangInitialStock', 'createdAt', 'updatedAt']) &&
+                       isValidTimestamp(incoming().createdAt) &&
+                       isValidTimestamp(incoming().updatedAt) &&
+                       isValidUserProfile(incoming(), userId);
+
+      allow update: if isValidUserProfile(incoming(), userId) &&
+                       isOwner(userId) &&
+                       isValidId(userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       isValidTimestamp(incoming().updatedAt) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['storeName', 'displayName', 'dailyTarget', 'ramayanaNote', 'matahariNote', 'ownerEmail', 'spgEmails', 'spgStoreMap', 'spgRoleMap', 'gudangInitialStock', 'updatedAt']);
+
+      allow delete: if isOwner(userId) && isValidId(userId);
+
+      match /stores/{storeId} {
+        allow get: if isValidId(storeId) && (isOwner(userId) || canSpgAccessStore(userId, storeId));
+        allow list: if isOwner(userId) || isUnrestrictedSpg(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(storeId) &&
+                         incoming().keys().hasAll(['userId', 'channel', 'name', 'active', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'channel', 'name', 'spgName', 'city', 'contactEmail', 'contactPhone', 'initialStock', 'initialStockRegular', 'initialStockNew', 'targetRevenue', 'targetQty', 'active', 'createdAt', 'updatedAt']) &&
+                         isValidTimestamp(incoming().createdAt) &&
+                         isValidTimestamp(incoming().updatedAt) &&
+                         isValidStore(incoming(), userId);
+
+        allow update: if isValidStore(incoming(), userId) &&
+                         isOwner(userId) &&
+                         isValidId(storeId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         isValidTimestamp(incoming().updatedAt) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['channel', 'name', 'spgName', 'city', 'contactEmail', 'contactPhone', 'initialStock', 'initialStockRegular', 'initialStockNew', 'targetRevenue', 'targetQty', 'active', 'updatedAt']);
+
+        allow delete: if isOwner(userId) && isValidId(storeId);
+      }
+
+      match /monthly_sheets/{rowId} {
+        allow get: if isValidId(rowId) && isOwner(userId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(rowId) &&
+                         incoming().keys().hasAll(['userId', 'channel', 'monthIndex', 'monthName', 'qty2024', 'rev2024', 'qty2025', 'rev2025', 'qty2026', 'rev2026', 'qty2027', 'rev2027', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'channel', 'monthIndex', 'monthName', 'qty2024', 'rev2024', 'qty2025', 'rev2025', 'qty2026', 'rev2026', 'qty2027', 'rev2027', 'tag2025', 'tag2026', 'createdAt', 'updatedAt']) &&
+                         isValidTimestamp(incoming().createdAt) &&
+                         isValidTimestamp(incoming().updatedAt) &&
+                         isValidMonthlyRow(incoming(), userId);
+
+        allow update: if isValidMonthlyRow(incoming(), userId) &&
+                         isOwner(userId) &&
+                         isValidId(rowId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().channel == existing().channel &&
+                         incoming().monthIndex == existing().monthIndex &&
+                         incoming().createdAt == existing().createdAt &&
+                         isValidTimestamp(incoming().updatedAt) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'qty2024', 'rev2024', 'qty2025', 'rev2025',
+                           'qty2026', 'rev2026', 'qty2027', 'rev2027',
+                           'tag2025', 'tag2026', 'updatedAt'
+                         ]);
+
+        allow delete: if isOwner(userId) && isValidId(rowId);
+      }
+
+      match /daily_sales/{entryId} {
+        allow get: if isValidId(entryId) &&
+                      (isOwner(userId) ||
+                       (isAssignedSalesSpg(userId) && !hasSpgStoreRestriction(userId)) ||
+                       (isAssignedSalesSpg(userId) &&
+                        ('storeId' in existing()) &&
+                        existing().storeId in spgAssignedStoreIds(userId)));
+        allow list: if isOwner(userId) ||
+                       (isAssignedSalesSpg(userId) && !hasSpgStoreRestriction(userId)) ||
+                       (isAssignedSalesSpg(userId) &&
+                        ('storeId' in existing()) &&
+                        existing().storeId in spgAssignedStoreIds(userId));
+
+        allow create: if isValidId(entryId) &&
+                         incoming().keys().hasAll(['userId', 'channel', 'dateKey', 'year', 'monthIndex', 'qty', 'revenue', 'status', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'channel', 'storeId', 'storeName', 'spgName', 'dateKey', 'year', 'monthIndex', 'qty', 'unitPrice', 'discountLabel', 'discountAmount', 'productCategory', 'stockBucket', 'revenue', 'status', 'note', 'submittedByEmail', 'createdAt', 'updatedAt']) &&
+                         isValidTimestamp(incoming().createdAt) &&
+                         isValidTimestamp(incoming().updatedAt) &&
+                         isValidDailyEntry(incoming(), userId) &&
+                         (isOwner(userId) || canCreateDailySaleForMember(userId, incoming()));
+
+        allow update: if isValidDailyEntry(incoming(), userId) &&
+                         isOwner(userId) &&
+                         isValidId(entryId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         isValidTimestamp(incoming().updatedAt) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'channel', 'storeId', 'storeName', 'spgName',
+                           'dateKey', 'year', 'monthIndex',
+                           'qty', 'unitPrice', 'discountLabel', 'discountAmount', 'productCategory', 'stockBucket', 'revenue', 'status', 'note', 'submittedByEmail', 'updatedAt'
+                         ]);
+
+        allow delete: if isOwner(userId) && isValidId(entryId);
+      }
+
+      match /stock_movements/{movementId} {
+        allow get: if isValidId(movementId) &&
+                      (isOwner(userId) ||
+                       isUnrestrictedSpg(userId) ||
+                       (isAssignedSpg(userId) &&
+                        (isGudangDoc(ownerDoc(userId), authEmailLower()) ||
+                         existing().storeId in spgAssignedStoreIds(userId))));
+        allow list: if isOwner(userId) ||
+                       isUnrestrictedSpg(userId) ||
+                       (isAssignedSpg(userId) &&
+                        (isGudangDoc(ownerDoc(userId), authEmailLower()) ||
+                         existing().storeId in spgAssignedStoreIds(userId)));
+
+        allow create: if isValidId(movementId) &&
+                         incoming().keys().hasAll(['userId', 'storeId', 'storeName', 'channel', 'dateKey', 'year', 'monthIndex', 'type', 'qty', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'storeId', 'storeName', 'channel', 'dateKey', 'year', 'monthIndex',
+                           'type', 'sku', 'stockBucket', 'qty', 'counterpartStoreId', 'counterpartStoreName',
+                           'productCategory', 'unitPrice', 'subtotal', 'note',
+                           'status', 'quantitySent', 'quantityReceived', 'previousStock', 'finalStock',
+                           'referenceNo', 'sentBy', 'sentAt', 'confirmedBy', 'confirmedAt', 'confirmationNote',
+                           'pairedTransferOutId', 'submittedByEmail', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidTimestamp(incoming().createdAt) &&
+                         isValidTimestamp(incoming().updatedAt) &&
+                         isValidStockMovement(incoming(), userId) &&
+                         (isOwner(userId) || canCreateStockMovementForMember(userId, incoming()));
+
+        allow update: if isValidId(movementId) &&
+                         isOwner(userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         isValidTimestamp(incoming().updatedAt) &&
+                         isValidStockMovement(incoming(), userId) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'storeId', 'storeName', 'channel', 'dateKey', 'year', 'monthIndex',
+                           'type', 'sku', 'stockBucket', 'qty', 'counterpartStoreId', 'counterpartStoreName',
+                           'productCategory', 'unitPrice', 'subtotal', 'note',
+                           'status', 'quantitySent', 'quantityReceived', 'previousStock', 'finalStock',
+                           'referenceNo', 'sentBy', 'sentAt', 'confirmedBy', 'confirmedAt', 'confirmationNote',
+                           'submittedByEmail', 'updatedAt'
+                         ]);
+
+        allow update: if isValidId(movementId) &&
+                         ('status' in existing()) &&
+                         existing().status == 'PENDING' &&
+                         existing().type in ['IN_NEW', 'IN_REGULAR', 'TRANSFER_IN', 'RETURN_OLD', 'RETURN_NEW', 'OUT_RETURN'] &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         isValidTimestamp(incoming().updatedAt) &&
+                         canConfirmStockMovementAsSpg(userId);
+
+        allow update: if isValidId(movementId) &&
+                         existing().type == 'STOK_AWAL' &&
+                         incoming().type == 'STOK_AWAL' &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         isValidTimestamp(incoming().updatedAt) &&
+                         canManageGudangStokAwal(userId);
+
+        allow delete: if isOwner(userId) && isValidId(movementId);
+      }
+    }
+  }
+}
