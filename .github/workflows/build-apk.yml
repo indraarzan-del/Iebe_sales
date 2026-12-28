@@ -23,6 +23,7 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
+          cache: gradle
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
@@ -53,6 +54,7 @@ jobs:
           APK_PATH=$(find app/build/outputs/apk/debug -name "*.apk" | head -n 1)
           if [ -z "$APK_PATH" ]; then
             echo "APK hasil build tidak ditemukan."
+            find app/build/outputs -maxdepth 4 2>/dev/null || true
             exit 1
           fi
           cp "$APK_PATH" KasirKu.apk
@@ -64,13 +66,15 @@ jobs:
           path: KasirKu.apk
           retention-days: 30
 
-      - name: Publish direct APK to Releases
+      - name: Publish APK to Releases
         if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: latest
-          name: KasirKu APK Terbaru
-          body: Unduh file `KasirKu.apk` di bawah dan instal langsung di HP Android.
-          make_latest: "true"
-          overwrite_artifacts: true
+          tag_name: build-${{ github.run_number }}
+          name: KasirKu APK #${{ github.run_number }}
+          body: |
+            Build otomatis #${{ github.run_number }} (commit `${{ github.sha }}`).
+            Unduh file `KasirKu.apk` di bawah dan instal langsung di HP Android.
+          draft: false
+          prerelease: false
           files: KasirKu.apk
