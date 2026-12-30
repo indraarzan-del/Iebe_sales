@@ -1,4 +1,4 @@
-import { Copy, Database, ListPlus, Plus, Receipt, ScanBarcode, Sparkles, Trash2 } from "lucide-react";
+import { ArrowLeft, Copy, Database, ListPlus, Plus, Receipt, ScanBarcode, Sparkles, Trash2 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { QuickScanSalesPanel } from "../components/QuickScanSalesPanel";
 import type {
@@ -39,12 +39,14 @@ interface DailySalesPageProps {
   ownerUid: string;
   role: WorkspaceRole;
   isSpgMode?: boolean;
+  hideSpgQuickInput?: boolean;
   defaultSpgName?: string;
   stores: StoreOutlet[];
   dailySales: DailySaleEntry[];
   discountSchemes: DiscountScheme[];
   articles?: ArticleMaster[];
   preselectedStoreId?: string | null;
+  onBackToHome?: () => void;
   onNotify: (msg: string, kind?: "success" | "error") => void;
 }
 
@@ -67,15 +69,18 @@ export function DailySalesPage({
   ownerUid,
   role,
   isSpgMode,
+  hideSpgQuickInput,
   defaultSpgName = "",
   stores,
   dailySales,
   discountSchemes,
   articles = [],
   preselectedStoreId,
+  onBackToHome,
   onNotify,
 }: DailySalesPageProps) {
   const spgMode = Boolean(isSpgMode ?? role === "SPG");
+  const hideQuickScan = Boolean(hideSpgQuickInput || spgMode);
   const canWriteMaster = role === "OWNER" || role === "SPV" || role === "GUDANG";
   const [pendingQueueCount, setPendingQueueCount] = useState(
     () => loadPendingSpgArticles(ownerUid).length
@@ -102,15 +107,13 @@ export function DailySalesPage({
   );
 
   const [entryMode, setEntryMode] = useState<"QUICK_SCAN" | "MANUAL">(
-    spgMode ? "MANUAL" : "QUICK_SCAN"
+    hideQuickScan ? "MANUAL" : "QUICK_SCAN"
   );
   useEffect(() => {
-    if (spgMode && entryMode !== "MANUAL") {
+    if (hideQuickScan && entryMode !== "MANUAL") {
       setEntryMode("MANUAL");
     }
-  }, [spgMode, entryMode]);
-
-  const [openDiscountRows, setOpenDiscountRows] = useState<Record<string, boolean>>({});
+  }, [hideQuickScan, entryMode]);
 
   const [selectedStoreId, setSelectedStoreId] = useState(
     preselectedStoreId || activeStores[0]?.id || ""
@@ -355,7 +358,6 @@ export function DailySalesPage({
       }
 
       setItems([makeSaleDraft(defaultZeroScheme)]);
-      setOpenDiscountRows({});
       setNote("");
       const extraNote =
         registered > 0
@@ -421,7 +423,18 @@ export function DailySalesPage({
               {spgMode ? "Input Manual Penjualan" : "Input Penjualan Harian"}
             </h2>
           </div>
-          {!spgMode && (
+          {hideQuickScan ? (
+            onBackToHome && (
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={onBackToHome}
+              >
+                <ArrowLeft size={14} />
+                Kembali ke Beranda
+              </button>
+            )
+          ) : (
             <div className="chip-row" style={{ gap: 6 }}>
               <button
                 type="button"
@@ -516,7 +529,7 @@ export function DailySalesPage({
           </div>
         </div>
 
-        {!spgMode && entryMode === "QUICK_SCAN" ? (
+        {!hideQuickScan && entryMode === "QUICK_SCAN" ? (
           <QuickScanSalesPanel
             role={role}
             articles={articles}
@@ -550,28 +563,11 @@ export function DailySalesPage({
             const disc = computeSchemeDiscountAmount(sub, item.scheme.firstPct, item.scheme.secondPct);
             const eff = computeSchemeEffectivePercent(item.scheme.firstPct, item.scheme.secondPct);
 
-            const showDiscountRow = !spgMode || Boolean(openDiscountRows[item.id]);
-
             return (
               <div key={item.id} className="sku-item-card">
                 <div className="row-between">
                   <div className="row-gap" style={{ gap: 6 }}>
                     <span className="badge badge-neutral">Item #{idx + 1}</span>
-                    {spgMode && (
-                      <button
-                        type="button"
-                        className="chip-btn"
-                        style={{ minHeight: 28, padding: "2px 8px", fontSize: 11 }}
-                        onClick={() =>
-                          setOpenDiscountRows((prev) => ({
-                            ...prev,
-                            [item.id]: !prev[item.id],
-                          }))
-                        }
-                      >
-                        Diskon: {item.scheme.label}
-                      </button>
-                    )}
                   </div>
                   <div className="row-gap">
                     <span className="tabular" style={{ fontWeight: 700, color: "var(--emerald)" }}>
@@ -740,23 +736,21 @@ export function DailySalesPage({
                   </>
                 )}
 
-                {showDiscountRow && (
-                  <div className="field-group">
-                    <label className="field-label">Skema Diskon</label>
-                    <div className="chip-row">
-                      {availableSchemes.map((sch) => (
-                        <button
-                          key={sch.id}
-                          type="button"
-                          className={`chip-btn ${item.scheme.id === sch.id ? "active" : ""}`}
-                          onClick={() => updateRow(item.id, { scheme: sch })}
-                        >
-                          {sch.label}
-                        </button>
-                      ))}
-                    </div>
+                <div className="field-group">
+                  <label className="field-label">Skema Diskon</label>
+                  <div className="chip-row">
+                    {availableSchemes.map((sch) => (
+                      <button
+                        key={sch.id}
+                        type="button"
+                        className={`chip-btn ${item.scheme.id === sch.id ? "active" : ""}`}
+                        onClick={() => updateRow(item.id, { scheme: sch })}
+                      >
+                        {sch.label}
+                      </button>
+                    ))}
                   </div>
-                )}
+                </div>
               </div>
             );
           })}

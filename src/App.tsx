@@ -172,7 +172,27 @@ function AuthenticatedWorkspace({
   const [storeManagerChannel, setStoreManagerChannel] = useState<SalesChannel | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
+  const [hideSpgQuickInputFlag, setHideSpgQuickInputFlag] = useState<boolean>(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const q = params.get("hideSpgQuickInput");
+      if (q === "1" || q === "true") return true;
+      if (q === "0" || q === "false") return false;
+      return localStorage.getItem("iebe_hide_spg_quick_input") === "1";
+    } catch {
+      return false;
+    }
+  });
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
+
+  const handleToggleHideSpgQuickInput = useCallback((next: boolean) => {
+    setHideSpgQuickInputFlag(next);
+    try {
+      localStorage.setItem("iebe_hide_spg_quick_input", next ? "1" : "0");
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
 
   const notify = useCallback((text: string, kind: "success" | "error" = "success") => {
     const id = Date.now() + Math.random();
@@ -272,24 +292,30 @@ function AuthenticatedWorkspace({
     [dailySales]
   );
 
+  const isSpgView = Boolean(
+    session &&
+      (session.role === "SPG" ||
+        (session.role === "OWNER" && previewMode === "SPG"))
+  );
+  const hideSpgQuickInput = isSpgView || hideSpgQuickInputFlag;
+
   const navItems: Array<{ id: KasirTab; label: string; icon: ReactNode }> = useMemo(() => {
     if (!session) return [];
+    let items: Array<{ id: KasirTab; label: string; icon: ReactNode }>;
     if (session.role === "GUDANG" || (session.role === "OWNER" && previewMode === "GUDANG")) {
-      return [
+      items = [
         { id: "GUDANG_HOME", label: "Gudang HO", icon: <Warehouse size={18} /> },
         { id: "INVENTORY", label: "Inventori", icon: <Package size={18} /> },
         { id: "ARTICLES", label: "Artikel", icon: <Database size={18} /> },
       ];
-    }
-    if (session.role === "SPG" || (session.role === "OWNER" && previewMode === "SPG")) {
-      return [
+    } else if (isSpgView) {
+      items = [
         { id: "SPG_HOME", label: "Beranda SPG", icon: <Home size={18} /> },
         { id: "DAILY", label: "Input Jual", icon: <Receipt size={18} /> },
         { id: "INVENTORY", label: "Inventori", icon: <Package size={18} /> },
       ];
-    }
-    if (session.role === "SPV") {
-      return [
+    } else if (session.role === "SPV") {
+      items = [
         { id: "SPG_HOME", label: "Beranda SPV", icon: <Home size={18} /> },
         { id: "DASHBOARD", label: "Dashboard", icon: <LayoutDashboard size={18} /> },
         { id: "DAILY", label: "Input Jual", icon: <Receipt size={18} /> },
@@ -297,9 +323,8 @@ function AuthenticatedWorkspace({
         { id: "INVENTORY", label: "Inventori", icon: <Package size={18} /> },
         { id: "ARTICLES", label: "Artikel", icon: <Database size={18} /> },
       ];
-    }
-    if (session.role === "OWNER") {
-      return [
+    } else if (session.role === "OWNER") {
+      items = [
         { id: "DASHBOARD", label: "Dashboard", icon: <LayoutDashboard size={18} /> },
         { id: "SHEET", label: "Sheet", icon: <FileSpreadsheet size={18} /> },
         { id: "ANALYTICS", label: "Analitik", icon: <BarChart3 size={18} /> },
@@ -308,20 +333,16 @@ function AuthenticatedWorkspace({
         { id: "ARTICLES", label: "Artikel", icon: <Database size={18} /> },
         { id: "DAILY", label: "Input Jual", icon: <Receipt size={18} /> },
       ];
+    } else {
+      // Safe fallback menu if role string is unrecognized/pending
+      items = [
+        { id: "SPG_HOME", label: "Beranda", icon: <Home size={18} /> },
+        { id: "DAILY", label: "Input Jual", icon: <Receipt size={18} /> },
+        { id: "INVENTORY", label: "Inventori", icon: <Package size={18} /> },
+      ];
     }
-    // Safe fallback menu if role string is unrecognized/pending
-    return [
-      { id: "SPG_HOME", label: "Beranda", icon: <Home size={18} /> },
-      { id: "DAILY", label: "Input Jual", icon: <Receipt size={18} /> },
-      { id: "INVENTORY", label: "Inventori", icon: <Package size={18} /> },
-    ];
-  }, [session, previewMode]);
-
-  const isSpgView = Boolean(
-    session &&
-      (session.role === "SPG" ||
-        (session.role === "OWNER" && previewMode === "SPG"))
-  );
+    return hideSpgQuickInput ? items.filter((item) => item.id !== "DAILY") : items;
+  }, [session, previewMode, isSpgView, hideSpgQuickInput]);
 
   const configuredSpgEmails = useMemo(
     () => listConfiguredSpgEmails(profile),
@@ -355,10 +376,18 @@ function AuthenticatedWorkspace({
   );
 
   useEffect(() => {
-    if (navItems.length > 0 && !navItems.some((item) => item.id === activeTab)) {
+    const isGudangView =
+      session?.role === "GUDANG" ||
+      (session?.role === "OWNER" && previewMode === "GUDANG");
+    const allowHiddenDaily = !isGudangView && activeTab === "DAILY";
+    if (
+      navItems.length > 0 &&
+      !navItems.some((item) => item.id === activeTab) &&
+      !allowHiddenDaily
+    ) {
       setActiveTab(navItems[0].id);
     }
-  }, [navItems, activeTab]);
+  }, [navItems, activeTab, session?.role, previewMode]);
 
   useEffect(() => {
     if (!mobileDrawerOpen) return;
@@ -612,7 +641,8 @@ function AuthenticatedWorkspace({
             </div>
             <div style={{ minWidth: 0, flex: 1 }}>
               <div className="topbar-title">
-                {navItems.find((i) => i.id === activeTab)?.label || "IE-BE Sales"}
+                {navItems.find((i) => i.id === activeTab)?.label ||
+                  (activeTab === "DAILY" ? "Input Penjualan Harian" : "IE-BE Sales")}
               </div>
               <div className="faint topbar-sub">
                 {session.userEmail} · {session.role}
@@ -792,12 +822,18 @@ function AuthenticatedWorkspace({
               ownerUid={ownerUid}
               role={session.role}
               isSpgMode={isSpgView}
+              hideSpgQuickInput={hideSpgQuickInput}
               defaultSpgName={user.displayName || profile?.displayName || session.userEmail || user.email || ""}
               stores={isSpgView ? spgScopedStores : stores}
               dailySales={dailySales}
               discountSchemes={discountSchemes}
               articles={articles}
               preselectedStoreId={preselectedStoreId}
+              onBackToHome={
+                hideSpgQuickInput
+                  ? () => setActiveTab(navItems[0]?.id || "SPG_HOME")
+                  : undefined
+              }
               onNotify={notify}
             />
           )}
@@ -999,6 +1035,8 @@ function AuthenticatedWorkspace({
           onSignOut={onSignOut}
           onClose={() => setSettingsOpen(false)}
           onNotify={notify}
+          hideSpgQuickInput={hideSpgQuickInputFlag}
+          onToggleHideSpgQuickInput={handleToggleHideSpgQuickInput}
         />
       )}
 

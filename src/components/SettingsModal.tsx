@@ -26,6 +26,8 @@ interface SettingsModalProps {
   onSignOut: () => void;
   onClose: () => void;
   onNotify: (msg: string, kind?: "success" | "error") => void;
+  hideSpgQuickInput?: boolean;
+  onToggleHideSpgQuickInput?: (next: boolean) => void;
 }
 
 export function SettingsModal({
@@ -41,6 +43,8 @@ export function SettingsModal({
   onSignOut,
   onClose,
   onNotify,
+  hideSpgQuickInput = false,
+  onToggleHideSpgQuickInput,
 }: SettingsModalProps) {
   const isOwner = role === "OWNER";
 
@@ -150,6 +154,27 @@ export function SettingsModal({
               </button>
             </div>
           </div>
+
+          {isOwner && onToggleHideSpgQuickInput && (
+            <div className="card-tint row-between" style={{ gap: 12 }}>
+              <div>
+                <div style={{ fontWeight: 700, fontSize: 13.5 }}>
+                  Flag Tampilan Sederhana (hideSpgQuickInput)
+                </div>
+                <div className="muted" style={{ fontSize: 12 }}>
+                  Sembunyikan menu "Input Jual" di navigasi &amp; tombol "Scan Cepat" pada form Input Penjualan Harian (otomatis aktif untuk role SPG).
+                </div>
+              </div>
+              <button
+                type="button"
+                className={`btn btn-sm ${hideSpgQuickInput ? "btn-primary" : ""}`}
+                onClick={() => onToggleHideSpgQuickInput(!hideSpgQuickInput)}
+              >
+                {hideSpgQuickInput ? <CheckSquare size={14} /> : <Square size={14} />}
+                {hideSpgQuickInput ? "Aktif" : "Nonaktif"}
+              </button>
+            </div>
+          )}
 
           {isOwner && (
             <>
