@@ -47,7 +47,7 @@ import {
   type InventorySizeMatrixRow,
 } from "../utils/inventory";
 import { formatDateDisplay, formatNumber, todayDateKey } from "../utils/formatters";
-import { findArticleForSku, mapSkuCategoryCode, mapSkuColorCode, parseSkuCode } from "../utils/skuParser";
+import { mapSkuCategoryCode, mapSkuColorCode, resolveSkuScan, type SkuMatchSource } from "../utils/skuParser";
 
 interface InventoryPageProps {
   ownerUid: string;
@@ -96,6 +96,11 @@ export function InventoryPage({
   const [opBusy, setOpBusy] = useState(false);
   const [scanHistory, setScanHistory] = useState<Array<{ prevSearch: string; sku: string; createdArticle?: ArticleMaster }>>([]);
   const [lastScanLabel, setLastScanLabel] = useState("");
+  const [scanMappingDebug, setScanMappingDebug] = useState<{
+    rawBarcode: string;
+    resolvedSku: string;
+    matchSource: SkuMatchSource;
+  } | null>(null);
   const [autoAddedNotice, setAutoAddedNotice] = useState<{
     article: ArticleMaster;
     queuedLocally: boolean;
@@ -226,26 +231,55 @@ export function InventoryPage({
   };
 
   const handleInventoryScan = async (rawCode: string) => {
-    const parsed = parseSkuCode(rawCode);
-    const searchToken = parsed.articleCode || rawCode;
+    const cleanRaw = rawCode
+      .replace(/[\u0000-\u001F\u007F\r\n\t]+/g, "")
+      .trim()
+      .toUpperCase()
+      .replace(/\s+/g, "");
+    if (!cleanRaw) return;
+
+    // Check both live state and local cache to avoid duplicate auto-create on rapid scans
+    const existingPool = [...articles, ...loadCachedArticles(ownerUid)];
+    const resolved = resolveSkuScan(cleanRaw, existingPool);
+    const parsed = resolved.parsed;
+    const knownArticle = resolved.matchedArticle;
+
     const prevSearch = searchText;
     // Clear stale filters (e.g. previous article/category/color/status) so scan never gets stuck at 0 rows
     setCatFilter("ALL");
     setColorFilter("ALL");
     setStatusFilter("ALL");
-    setSearchText(searchToken);
-    const catTxt = parsed.categoryName ? ` · ${parsed.categoryName}` : "";
-    const colTxt = parsed.colorName ? ` · ${parsed.colorName}` : "";
-    const szTxt = parsed.size ? ` · ${parsed.size}` : "";
-    setLastScanLabel(`${rawCode}${catTxt}${colTxt}${szTxt}`);
 
-    // Check both live state and local cache to avoid duplicate auto-create on rapid scans
-    const existingPool = [...articles, ...loadCachedArticles(ownerUid)];
-    const knownArticle = findArticleForSku(rawCode, existingPool);
+    setScanMappingDebug({
+      rawBarcode: cleanRaw,
+      resolvedSku: resolved.resolvedArticleCode || (resolved.isUnmappedNumeric ? "" : cleanRaw),
+      matchSource: resolved.matchSource,
+    });
+
+    // Pure numeric barcode (EAN/UPC/ID) with no Master SKU match:
+    // NEVER overwrite articleCode with raw digits or auto-register as a broken article!
+    if (resolved.isUnmappedNumeric) {
+      setSearchText(cleanRaw);
+      setLastScanLabel(`Raw: ${cleanRaw} → SKU: Belum terpetakan (barcode angka)`);
+      setScanHistory((prev) => [{ prevSearch, sku: cleanRaw }, ...prev.slice(0, 19)]);
+      onNotify(
+        `Barcode angka ${cleanRaw} belum terpetakan di Master SKU. Tidak di-auto-register agar artikel tidak rusak.`,
+        "error"
+      );
+      return;
+    }
+
+    const searchToken = resolved.resolvedArticleCode || parsed.articleCode || cleanRaw;
+    setSearchText(searchToken);
+    const catTxt = resolved.resolvedCategoryName ? ` · ${resolved.resolvedCategoryName}` : "";
+    const colTxt = resolved.resolvedColorName ? ` · ${resolved.resolvedColorName}` : "";
+    const szTxt = resolved.resolvedSize ? ` · ${resolved.resolvedSize}` : "";
+    setLastScanLabel(`Raw: ${cleanRaw} → SKU: ${searchToken}${catTxt}${colTxt}${szTxt}`);
+
     let createdArticle: ArticleMaster | undefined;
 
-    if (!knownArticle && rawCode.trim().length >= 4 && parsed.articleCode) {
-      const catCode = parsed.categoryCode || (rawCode.length >= 3 ? rawCode.slice(1, 3).toUpperCase() : "");
+    if (!knownArticle && parsed.hasSkuPattern && parsed.articleCode && cleanRaw.length >= 4) {
+      const catCode = parsed.categoryCode || "";
       const catInfo = mapSkuCategoryCode(catCode);
       const colInfo = mapSkuColorCode(parsed.colorCode);
       const resolvedCatName = parsed.categoryName || catInfo.name || catCode;
@@ -271,7 +305,7 @@ export function InventoryPage({
         const queuedLocally = res.mode !== "FIRESTORE";
         if (queuedLocally) {
           enqueuePendingSpgArticle(ownerUid, {
-            rawSku: rawCode,
+            rawSku: cleanRaw,
             articleCode: parsed.articleCode,
             categoryCode: catCode,
             categoryName: resolvedCatName,
@@ -295,7 +329,7 @@ export function InventoryPage({
       } catch {
         // Fallback: never fail inventory scan / opname if rules reject write
         enqueuePendingSpgArticle(ownerUid, {
-          rawSku: rawCode,
+          rawSku: cleanRaw,
           articleCode: parsed.articleCode,
           categoryCode: catCode,
           categoryName: resolvedCatName,
@@ -330,27 +364,34 @@ export function InventoryPage({
       }
     }
 
-    setScanHistory((prev) => [{ prevSearch, sku: rawCode, createdArticle }, ...prev.slice(0, 19)]);
+    setScanHistory((prev) => [{ prevSearch, sku: cleanRaw, createdArticle }, ...prev.slice(0, 19)]);
 
     // If user enables auto-open and can opname, open Opname modal only when row matches current location
+    const targetArticle = resolved.resolvedArticleCode;
+    const targetColor = resolved.resolvedColorCode;
     const matchedRow = activeRowsSource.find(
       (r) =>
-        r.articleCode === parsed.articleCode &&
-        (!parsed.colorCode || r.colorCode === parsed.colorCode)
+        r.articleCode === targetArticle &&
+        (!targetColor || r.colorCode === targetColor)
     );
     const activeLocLabel = tab === "HO" ? "Gudang Pusat (HO)" : "Stok Toko / Cabang";
     if (autoOpenOpname && canOpname) {
       if (matchedRow) {
-        const targetSz: GarmentSize = parsed.size || "L";
+        const targetSz: GarmentSize = resolved.resolvedSize || "L";
         const sysQty = getSizeQtyFromRow(matchedRow, targetSz);
         setOpLoc(matchedRow.locationType);
         setOpStoreId(matchedRow.locationType === "HO" ? "HO" : matchedRow.storeId);
-        setOpSku(rawCode);
+        // Preserve real articleCode+colorCode (never store raw numeric barcode as opSku)
+        setOpSku(`${matchedRow.articleCode}${matchedRow.colorCode}${targetSz}`);
         setOpSize(targetSz);
         setOpSysQty(sysQty);
         setOpActualQty(String(Math.max(0, sysQty)));
         setOpDate(todayDateKey());
-        setOpReason("Scan barcode inventori");
+        setOpReason(
+          resolved.matchSource === "EXACT_BARCODE"
+            ? `Scan barcode ${cleanRaw}`
+            : "Scan barcode inventori"
+        );
         setOpnameOpen(true);
         onNotify(`Ditemukan ${matchedRow.articleCode} (${targetSz}) · Sistem: ${sysQty} pcs`, "success");
       } else if (!createdArticle) {
@@ -381,6 +422,7 @@ export function InventoryPage({
     setScanHistory(rest);
     setSearchText(latest.prevSearch);
     setLastScanLabel("");
+    setScanMappingDebug(null);
     if (latest.createdArticle) {
       await undoCreatedArticle(latest.createdArticle);
       setAutoAddedNotice(null);
@@ -548,6 +590,51 @@ export function InventoryPage({
         lastScanLabel={lastScanLabel}
         placeholder="Scan barcode SKU untuk filter / buka Stock Opname..."
       />
+
+      {scanMappingDebug && (
+        <div
+          className={`card-tint row-between`}
+          style={{
+            padding: "7px 12px",
+            fontSize: 12,
+            gap: 8,
+            flexWrap: "wrap",
+            borderColor:
+              scanMappingDebug.matchSource === "UNMAPPED_NUMERIC"
+                ? "var(--amber)"
+                : undefined,
+          }}
+        >
+          <div className="row-gap" style={{ gap: 6, flexWrap: "wrap", minWidth: 0 }}>
+            <span
+              className={`badge ${
+                scanMappingDebug.matchSource === "UNMAPPED_NUMERIC"
+                  ? "badge-amber"
+                  : scanMappingDebug.matchSource === "EXACT_BARCODE"
+                  ? "badge-emerald"
+                  : "badge-indigo"
+              }`}
+            >
+              {scanMappingDebug.matchSource === "EXACT_BARCODE"
+                ? "Exact Barcode"
+                : scanMappingDebug.matchSource === "EXACT_ARTICLE"
+                ? "Exact SKU"
+                : scanMappingDebug.matchSource === "UNMAPPED_NUMERIC"
+                ? "Barcode Angka"
+                : "Parser SKU"}
+            </span>
+            <span style={{ fontFamily: "monospace", fontWeight: 700, wordBreak: "break-all" }}>
+              Raw: {scanMappingDebug.rawBarcode} {"->"} SKU:{" "}
+              {scanMappingDebug.resolvedSku || "Belum terpetakan"}
+            </span>
+          </div>
+          {scanMappingDebug.matchSource === "UNMAPPED_NUMERIC" && (
+            <span className="muted" style={{ fontSize: 11.5 }}>
+              Tidak di-auto-register sebagai artikel rusak.
+            </span>
+          )}
+        </div>
+      )}
 
       {canOpname && (
         <div

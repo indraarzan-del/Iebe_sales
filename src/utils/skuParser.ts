@@ -38,6 +38,7 @@ export const SURAT_JALAN_COMPANY = {
 
 export interface ParsedSku {
   rawSku: string;
+  rawBarcode: string;
   articleCode: string;
   baseWithoutSize: string;
   categoryCode: string;
@@ -47,6 +48,32 @@ export interface ParsedSku {
   colorName: string;
   isKnownColor: boolean;
   size: GarmentSize | "";
+  isNumericOnly: boolean;
+  hasSkuPattern: boolean;
+}
+
+export type SkuMatchSource =
+  | "EXACT_BARCODE"
+  | "EXACT_ARTICLE"
+  | "EXACT_BASE"
+  | "ARTICLE_COLOR"
+  | "ARTICLE_PREFIX"
+  | "PARSED"
+  | "UNMAPPED_NUMERIC"
+  | "NONE";
+
+export interface ResolvedSkuScan {
+  rawBarcode: string;
+  parsed: ParsedSku;
+  matchedArticle: ArticleMaster | null;
+  matchSource: SkuMatchSource;
+  resolvedArticleCode: string;
+  resolvedCategoryCode: string;
+  resolvedCategoryName: string;
+  resolvedColorCode: string;
+  resolvedColorName: string;
+  resolvedSize: GarmentSize | "";
+  isUnmappedNumeric: boolean;
 }
 
 const SIZE_SUFFIX_CANDIDATES: ReadonlyArray<[string, GarmentSize]> = [
@@ -64,6 +91,31 @@ const SIZE_SUFFIX_CANDIDATES: ReadonlyArray<[string, GarmentSize]> = [
   ["S", "S"],
 ];
 
+function cleanScanToken(raw: string): string {
+  return String(raw || "")
+    .replace(/[\u0000-\u001F\u007F\r\n\t]+/g, "")
+    .trim()
+    .toUpperCase()
+    .replace(/\s+/g, "");
+}
+
+export function isDigitsOnlyCode(raw: string): boolean {
+  const clean = cleanScanToken(raw);
+  return clean.length > 0 && /^\d+$/.test(clean);
+}
+
+function collectArticleBarcodes(article: ArticleMaster): string[] {
+  const out: string[] = [];
+  if (article.barcode) out.push(cleanScanToken(article.barcode));
+  if (article.ean) out.push(cleanScanToken(article.ean));
+  if (Array.isArray(article.barcodes)) {
+    for (const b of article.barcodes) {
+      if (b) out.push(cleanScanToken(String(b)));
+    }
+  }
+  return out.filter(Boolean);
+}
+
 export function mapSkuCategoryCode(code: string): { name: string; known: boolean } {
   const clean = code.trim().toUpperCase();
   if (!clean) return { name: "", known: false };
@@ -80,16 +132,18 @@ export function mapSkuColorCode(code: string): { name: string; known: boolean } 
 
 /**
  * Parses garment SKU codes such as A1BP8006WHTM:
- * - sku.slice(1, 3) -> categoryCode (1B = TEE CASUAL PENDEK)
+ * - Preserves rawBarcode separately from parsed articleCode
+ * - Never turns digits-only EAN/numeric barcodes into fake articleCode or categoryCode
  * - trailing size (S, M, L, XL, 2XL, 3XL, 4XL, 5XL; XXL normalized -> 2XL)
  * - 3-letter color code right before size (WHT -> WHITE, WBK, CKK, BGD, BLK, BLN, HJT, GMS)
- * - remaining prefix -> articleCode (e.g. A1BP8006)
+ * - categoryCode: sku.slice(1, 3) (1B = TEE CASUAL PENDEK, etc.)
  */
 export function parseSkuCode(rawInput: string): ParsedSku {
-  const rawSku = rawInput.trim().toUpperCase().replace(/\s+/g, "");
-  if (!rawSku) {
+  const rawBarcode = cleanScanToken(rawInput);
+  if (!rawBarcode) {
     return {
       rawSku: "",
+      rawBarcode: "",
       articleCode: "",
       baseWithoutSize: "",
       categoryCode: "",
@@ -99,22 +153,45 @@ export function parseSkuCode(rawInput: string): ParsedSku {
       colorName: "",
       isKnownColor: false,
       size: "",
+      isNumericOnly: false,
+      hasSkuPattern: false,
     };
   }
 
-  const categoryCode = rawSku.length >= 3 ? rawSku.slice(1, 3) : "";
-  const cat = mapSkuCategoryCode(categoryCode);
+  // Digits-only barcodes (EAN-8, EAN-13, UPC, numeric IDs) have no garment SKU structure.
+  // Keep articleCode empty so callers never overwrite articleCode with raw barcode digits.
+  if (/^\d+$/.test(rawBarcode)) {
+    return {
+      rawSku: rawBarcode,
+      rawBarcode,
+      articleCode: "",
+      baseWithoutSize: rawBarcode,
+      categoryCode: "",
+      categoryName: "",
+      isKnownCategory: false,
+      colorCode: "",
+      colorName: "",
+      isKnownColor: false,
+      size: "",
+      isNumericOnly: true,
+      hasSkuPattern: false,
+    };
+  }
 
   let size: GarmentSize | "" = "";
-  let baseWithoutSize = rawSku;
+  let baseWithoutSize = rawBarcode;
 
   for (const [suffix, normalized] of SIZE_SUFFIX_CANDIDATES) {
-    if (rawSku.endsWith(suffix) && rawSku.length - suffix.length >= 3) {
+    if (rawBarcode.endsWith(suffix) && rawBarcode.length - suffix.length >= 3) {
       size = normalized;
-      baseWithoutSize = rawSku.slice(0, rawSku.length - suffix.length);
+      baseWithoutSize = rawBarcode.slice(0, rawBarcode.length - suffix.length);
       break;
     }
   }
+
+  const categoryCode =
+    rawBarcode.length >= 3 && /[A-Z]/.test(rawBarcode) ? rawBarcode.slice(1, 3) : "";
+  const cat = mapSkuCategoryCode(categoryCode);
 
   let colorCode = "";
   let colorName = "";
@@ -139,9 +216,17 @@ export function parseSkuCode(rawInput: string): ParsedSku {
     }
   }
 
+  const hasSkuPattern =
+    /[A-Z]/.test(rawBarcode) &&
+    (cat.known ||
+      isKnownColor ||
+      Boolean(size) ||
+      (/[A-Z]/.test(rawBarcode) && /\d/.test(rawBarcode)));
+
   return {
-    rawSku,
-    articleCode: articleCode || rawSku,
+    rawSku: rawBarcode,
+    rawBarcode,
+    articleCode: articleCode || rawBarcode,
     baseWithoutSize,
     categoryCode,
     categoryName: cat.name,
@@ -150,6 +235,129 @@ export function parseSkuCode(rawInput: string): ParsedSku {
     colorName,
     isKnownColor,
     size,
+    isNumericOnly: false,
+    hasSkuPattern,
+  };
+}
+
+/**
+ * Resolves a scanned barcode/SKU against Master SKU with strict matching order:
+ * 1) Exact barcode / EAN match
+ * 2) Exact articleCode match
+ * 3) Exact baseWithoutSize match (non-numeric SKU)
+ * 4) Parsed articleCode + colorCode match (non-numeric SKU)
+ * 5) Parsed articleCode match (non-numeric SKU)
+ * 6) Fallback: parser result (or UNMAPPED_NUMERIC if digits-only)
+ */
+export function resolveSkuScan(
+  rawInput: string,
+  articles: ArticleMaster[]
+): ResolvedSkuScan {
+  const parsed = parseSkuCode(rawInput);
+  const rawBarcode = parsed.rawBarcode;
+
+  if (!rawBarcode) {
+    return {
+      rawBarcode: "",
+      parsed,
+      matchedArticle: null,
+      matchSource: "NONE",
+      resolvedArticleCode: "",
+      resolvedCategoryCode: "",
+      resolvedCategoryName: "",
+      resolvedColorCode: "",
+      resolvedColorName: "",
+      resolvedSize: "",
+      isUnmappedNumeric: false,
+    };
+  }
+
+  const activeFirst = [...articles].sort((a, b) => Number(a.archived) - Number(b.archived));
+
+  const buildFromMatch = (
+    matched: ArticleMaster,
+    matchSource: SkuMatchSource
+  ): ResolvedSkuScan => ({
+    rawBarcode,
+    parsed,
+    matchedArticle: matched,
+    matchSource,
+    resolvedArticleCode: matched.articleCode || parsed.articleCode,
+    resolvedCategoryCode: matched.categoryCode || parsed.categoryCode,
+    resolvedCategoryName: matched.categoryName || parsed.categoryName || parsed.categoryCode,
+    resolvedColorCode: matched.colorCode || parsed.colorCode,
+    resolvedColorName: matched.colorName || parsed.colorName || parsed.colorCode,
+    resolvedSize: parsed.size || "",
+    isUnmappedNumeric: false,
+  });
+
+  // 1) Exact barcode / EAN match
+  const exactBarcode = activeFirst.find((a) =>
+    collectArticleBarcodes(a).includes(rawBarcode)
+  );
+  if (exactBarcode) return buildFromMatch(exactBarcode, "EXACT_BARCODE");
+
+  // 2) Exact articleCode match
+  const exactArticle = activeFirst.find(
+    (a) => cleanScanToken(a.articleCode) === rawBarcode
+  );
+  if (exactArticle) return buildFromMatch(exactArticle, "EXACT_ARTICLE");
+
+  // Digits-only string that didn't match any barcode/EAN or exact articleCode:
+  // never force it into articleCode or trigger garment SKU pattern guessing.
+  if (parsed.isNumericOnly) {
+    return {
+      rawBarcode,
+      parsed,
+      matchedArticle: null,
+      matchSource: "UNMAPPED_NUMERIC",
+      resolvedArticleCode: "",
+      resolvedCategoryCode: "",
+      resolvedCategoryName: "",
+      resolvedColorCode: "",
+      resolvedColorName: "",
+      resolvedSize: "",
+      isUnmappedNumeric: true,
+    };
+  }
+
+  // 3) Exact base without size (e.g. A1BP8006WHT)
+  const exactBase = activeFirst.find(
+    (a) => cleanScanToken(a.articleCode) === parsed.baseWithoutSize
+  );
+  if (exactBase) return buildFromMatch(exactBase, "EXACT_BASE");
+
+  // 4) Match articleCode + colorCode
+  if (parsed.articleCode && parsed.colorCode) {
+    const byArtColor = activeFirst.find(
+      (a) =>
+        cleanScanToken(a.articleCode) === parsed.articleCode &&
+        cleanScanToken(a.colorCode) === parsed.colorCode
+    );
+    if (byArtColor) return buildFromMatch(byArtColor, "ARTICLE_COLOR");
+  }
+
+  // 5) Match articleCode only
+  if (parsed.articleCode) {
+    const byArtOnly = activeFirst.find(
+      (a) => cleanScanToken(a.articleCode) === parsed.articleCode
+    );
+    if (byArtOnly) return buildFromMatch(byArtOnly, "ARTICLE_PREFIX");
+  }
+
+  // 6) Fallback to parser result
+  return {
+    rawBarcode,
+    parsed,
+    matchedArticle: null,
+    matchSource: "PARSED",
+    resolvedArticleCode: parsed.articleCode,
+    resolvedCategoryCode: parsed.categoryCode,
+    resolvedCategoryName: parsed.categoryName || parsed.categoryCode,
+    resolvedColorCode: parsed.colorCode,
+    resolvedColorName: parsed.colorName || parsed.colorCode,
+    resolvedSize: parsed.size || "",
+    isUnmappedNumeric: false,
   };
 }
 
@@ -157,33 +365,7 @@ export function findArticleForSku(
   rawSku: string,
   articles: ArticleMaster[]
 ): ArticleMaster | null {
-  const parsed = parseSkuCode(rawSku);
-  if (!parsed.rawSku) return null;
-
-  const activeFirst = [...articles].sort((a, b) => Number(a.archived) - Number(b.archived));
-  const norm = (s: string) => s.trim().toUpperCase().replace(/\s+/g, "");
-
-  // 1) Exact match on full raw SKU
-  const exactRaw = activeFirst.find((a) => norm(a.articleCode) === parsed.rawSku);
-  if (exactRaw) return exactRaw;
-
-  // 2) Exact match on base without size (e.g. A1BP8006WHT)
-  const exactBase = activeFirst.find((a) => norm(a.articleCode) === parsed.baseWithoutSize);
-  if (exactBase) return exactBase;
-
-  // 3) Match articleCode + colorCode
-  if (parsed.colorCode) {
-    const byArtColor = activeFirst.find(
-      (a) =>
-        norm(a.articleCode) === parsed.articleCode &&
-        norm(a.colorCode) === parsed.colorCode
-    );
-    if (byArtColor) return byArtColor;
-  }
-
-  // 4) Match articleCode only
-  const byArtOnly = activeFirst.find((a) => norm(a.articleCode) === parsed.articleCode);
-  return byArtOnly ?? null;
+  return resolveSkuScan(rawSku, articles).matchedArticle;
 }
 
 export function formatIndonesianFullDate(dateKey: string): string {
@@ -341,8 +523,8 @@ export function aggregateSuratJalanRows(
 
     const artikel = (
       item.articleCode?.trim() ||
-      parsed.articleCode ||
       matched?.articleCode ||
+      parsed.articleCode ||
       item.sku.trim() ||
       "-"
     ).toUpperCase();

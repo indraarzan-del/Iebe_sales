@@ -33,7 +33,7 @@ import {
   parseLongInput,
   todayDateKey,
 } from "../utils/formatters";
-import { findArticleForSku, parseSkuCode } from "../utils/skuParser";
+import { parseSkuCode, resolveSkuScan } from "../utils/skuParser";
 
 interface DailySalesPageProps {
   ownerUid: string;
@@ -176,12 +176,13 @@ export function DailySalesPage({
       });
 
       let extraNote = "";
-      if (draft.sku?.trim()) {
+      const registerCandidate = (draft.articleCode || "").trim();
+      if (registerCandidate) {
         const res = await autoRegisterSkuOrQueue({
           ownerUid,
           isOwner: role === "OWNER",
           canWriteMaster,
-          rawSku: draft.sku,
+          rawSku: draft.sku?.trim() || registerCandidate,
           fallbackColorName: draft.colorName,
           fallbackSize: draft.size,
           price: parseLongInput(draft.priceText, 100_000_000_000),
@@ -215,9 +216,9 @@ export function DailySalesPage({
     }
   };
 
-  const handleSaleSkuChange = (id: string, rawSku: string) => {
-    const parsed = parseSkuCode(rawSku);
-    const matched = findArticleForSku(rawSku, articles);
+  const handleSaleSkuChange = (id: string, rawInput: string) => {
+    const resolved = resolveSkuScan(rawInput, articles);
+    const matched = resolved.matchedArticle;
     setItems((prev) =>
       prev.map((row) => {
         if (row.id !== id) return row;
@@ -227,10 +228,11 @@ export function DailySalesPage({
             : row.priceText;
         return {
           ...row,
-          sku: rawSku,
-          articleCode: matched?.articleCode || parsed.articleCode || "",
-          colorName: matched?.colorName || parsed.colorName || row.colorName || "",
-          size: parsed.size || row.size || "",
+          sku: rawInput,
+          rawBarcode: resolved.rawBarcode,
+          articleCode: resolved.resolvedArticleCode,
+          colorName: resolved.resolvedColorName || row.colorName || "",
+          size: resolved.resolvedSize || row.size || "",
           priceText: nextPrice,
         };
       })
@@ -533,9 +535,10 @@ export function DailySalesPage({
                   <div className="field-group">
                     <label className="field-label">Harga Bandrol Satuan (Rp)</label>
                     {(() => {
-                      const rowMatch = item.sku?.trim()
-                        ? findArticleForSku(item.sku, articles)
+                      const rowResolved = item.sku?.trim()
+                        ? resolveSkuScan(item.sku, articles)
                         : null;
+                      const rowMatch = rowResolved?.matchedArticle ?? null;
                       const lockedRowPrice = Boolean(
                         role === "SPG" && rowMatch && rowMatch.hargaDefault > 0
                       );
@@ -600,23 +603,37 @@ export function DailySalesPage({
                   </div>
                 </div>
                 {item.sku && item.sku.trim().length >= 3 && (() => {
-                  const p = parseSkuCode(item.sku);
-                  const m = findArticleForSku(item.sku, articles);
+                  const res = resolveSkuScan(item.sku, articles);
+                  const m = res.matchedArticle;
                   return (
                     <div className="row-gap" style={{ fontSize: 11.5, gap: 6, flexWrap: "wrap" }}>
-                      <span className={`badge ${m ? "badge-emerald" : "badge-indigo"}`}>
+                      <span
+                        className={`badge ${
+                          res.isUnmappedNumeric
+                            ? "badge-amber"
+                            : m
+                            ? "badge-emerald"
+                            : "badge-indigo"
+                        }`}
+                      >
                         <Sparkles size={11} />
-                        {m ? "Ditemukan di Master SKU" : "Auto-Parse (Daftar Otomatis)"}
+                        {res.matchSource === "EXACT_BARCODE"
+                          ? "Exact Barcode"
+                          : m
+                          ? "Ditemukan di Master SKU"
+                          : res.isUnmappedNumeric
+                          ? "Barcode Angka (Belum Terpetakan)"
+                          : "Auto-Parse"}
                       </span>
-                      {(m?.categoryName || p.categoryName) && (
+                      {res.resolvedCategoryName && (
                         <span className="badge badge-emerald">
-                          {m?.categoryName || p.categoryName}
+                          {res.resolvedCategoryName}
                         </span>
                       )}
-                      <span className="muted">
-                        {m?.articleCode || p.articleCode}
-                        {m?.colorName || p.colorName ? ` · ${m?.colorName || p.colorName}` : ""}
-                        {p.size ? ` · ${p.size}` : ""}
+                      <span className="muted" style={{ fontFamily: "monospace" }}>
+                        Raw: {res.rawBarcode} {"->"} SKU: {res.resolvedArticleCode || "Belum terpetakan"}
+                        {res.resolvedColorName ? ` · ${res.resolvedColorName}` : ""}
+                        {res.resolvedSize ? ` · ${res.resolvedSize}` : ""}
                       </span>
                     </div>
                   );

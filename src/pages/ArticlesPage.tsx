@@ -181,6 +181,10 @@ export function ArticlesPage({
     const parsed = parseSkuCode(clean);
     setArticleCode(clean);
     articleCodeInputRef.current?.setCustomValidity("");
+    if (parsed.isNumericOnly) {
+      setUnknownCatHint(false);
+      return;
+    }
     if (!editing && parsed.categoryCode) {
       setCategoryCode(parsed.categoryCode);
       setCategoryName(parsed.categoryName);
@@ -203,8 +207,15 @@ export function ArticlesPage({
       onDetected: (sku) => {
         handleAutoParseCode(sku);
         const parsed = parseSkuCode(sku);
+        if (parsed.isNumericOnly) {
+          onNotify(
+            `Raw barcode angka (${sku}) terdeteksi. Jangan gunakan angka murni sebagai kode artikel tanpa pola SKU.`,
+            "error"
+          );
+          return;
+        }
         onNotify(
-          `SKU terbaca: ${sku} (${parsed.categoryName || parsed.categoryCode || "Tanpa kategori"})`,
+          `Raw: ${sku} -> SKU: ${parsed.articleCode} (${parsed.categoryName || parsed.categoryCode || "Tanpa kategori"})`,
           "success"
         );
       },
@@ -728,17 +739,25 @@ export function ArticlesPage({
                     placeholder="Ketik / scan SKU untuk deteksi otomatis..."
                     required
                   />
-                  {!editing && articleCode.trim().length >= 4 && (
-                    <div className="muted" style={{ fontSize: 11.5 }}>
-                      Hasil parser: Artikel <strong>{parseSkuCode(articleCode).articleCode}</strong> ·
-                      Kategori <strong>{parseSkuCode(articleCode).categoryCode || "-"}</strong> (
-                      {parseSkuCode(articleCode).categoryName || "-"}) · Warna{" "}
-                      <strong>{parseSkuCode(articleCode).colorCode || "-"}</strong>
-                      {parseSkuCode(articleCode).size
-                        ? ` · Size ${parseSkuCode(articleCode).size}`
-                        : ""}
-                    </div>
-                  )}
+                  {!editing && articleCode.trim().length >= 4 && (() => {
+                    const p = parseSkuCode(articleCode);
+                    if (p.isNumericOnly) {
+                      return (
+                        <div className="muted" style={{ fontSize: 11.5, color: "var(--amber)" }}>
+                          Raw: <strong>{p.rawBarcode}</strong> {"->"} SKU:{" "}
+                          <strong>Belum valid (hanya angka)</strong> — gunakan kode artikel pola huruf+angka.
+                        </div>
+                      );
+                    }
+                    return (
+                      <div className="muted" style={{ fontSize: 11.5 }}>
+                        Raw: <strong>{p.rawBarcode}</strong> {"->"} SKU: <strong>{p.articleCode}</strong> ·
+                        Kategori <strong>{p.categoryCode || "-"}</strong> ({p.categoryName || "-"}) · Warna{" "}
+                        <strong>{p.colorCode || "-"}</strong>
+                        {p.size ? ` · Size ${p.size}` : ""}
+                      </div>
+                    );
+                  })()}
                 </div>
 
                 <div className="field-group">

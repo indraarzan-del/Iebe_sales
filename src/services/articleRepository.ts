@@ -35,12 +35,46 @@ export interface ArticleDraftInput {
   archived?: boolean;
   needsReview?: boolean;
   source?: ArticleSource;
+  barcode?: string;
+  ean?: string;
+  barcodes?: string[];
 }
 
 const VALID_ID_REGEX = /^[a-zA-Z0-9_-]{1,128}$/;
 
 function cacheKey(ownerUid: string): string {
   return `iebe_articles_cache_${ownerUid || "default"}`;
+}
+
+function barcodeMapKey(ownerUid: string): string {
+  return `iebe_article_barcodes_${ownerUid || "default"}`;
+}
+
+function loadLocalBarcodeMap(ownerUid: string): Record<string, string> {
+  try {
+    const raw = localStorage.getItem(barcodeMapKey(ownerUid));
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" ? (parsed as Record<string, string>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveLocalBarcodeEntry(ownerUid: string, articleId: string, rawBarcode?: string): void {
+  if (rawBarcode === undefined) return;
+  const clean = rawBarcode.trim().toUpperCase().replace(/\s+/g, "");
+  const map = loadLocalBarcodeMap(ownerUid);
+  if (clean) {
+    map[articleId] = clean;
+  } else {
+    delete map[articleId];
+  }
+  try {
+    localStorage.setItem(barcodeMapKey(ownerUid), JSON.stringify(map));
+  } catch {
+    // Ignore storage quota errors
+  }
 }
 
 function tsToMs(raw: unknown): number {
@@ -93,7 +127,7 @@ export function saveCachedArticles(ownerUid: string, list: ArticleMaster[]): voi
   }
 }
 
-function mapArticle(id: string, d: DocumentData): ArticleMaster {
+function mapArticle(id: string, d: DocumentData, localBarcodes: Record<string, string> = {}): ArticleMaster {
   const artCode = String(d.articleCode || "").trim().toUpperCase();
   const parsed = parseSkuCode(artCode);
   const catCode = String(d.categoryCode || parsed.categoryCode || "").trim().toUpperCase();
@@ -109,6 +143,13 @@ function mapArticle(id: string, d: DocumentData): ArticleMaster {
       : rawSourceUpper === "INVENTORY_SCAN_AUTO"
       ? "inventory_scan_auto"
       : "MANUAL";
+
+  const cloudBarcode = String(d.barcode || "").trim().toUpperCase();
+  const cloudEan = String(d.ean || "").trim().toUpperCase();
+  const localBarcode = String(localBarcodes[id] || "").trim().toUpperCase();
+  const barcodes = Array.isArray(d.barcodes)
+    ? d.barcodes.map((b: unknown) => String(b || "").trim().toUpperCase()).filter(Boolean)
+    : undefined;
 
   return {
     id,
@@ -128,6 +169,9 @@ function mapArticle(id: string, d: DocumentData): ArticleMaster {
     archived: Boolean(d.archived),
     needsReview: Boolean(d.needsReview),
     source,
+    barcode: cloudBarcode || localBarcode || undefined,
+    ean: cloudEan || undefined,
+    barcodes,
     updatedByEmail: d.updatedByEmail ? String(d.updatedByEmail) : undefined,
     createdAtMs: tsToMs(d.createdAt),
     updatedAtMs: tsToMs(d.updatedAt),
@@ -147,8 +191,9 @@ export function subscribeArticles(
     collection(firestoreDb, "users", ownerUid, "articles"),
     { includeMetadataChanges: true },
     (snap) => {
+      const localBarcodes = loadLocalBarcodeMap(ownerUid);
       const list = snap.docs
-        .map((d) => mapArticle(d.id, d.data()))
+        .map((d) => mapArticle(d.id, d.data(), localBarcodes))
         .sort(
           (a, b) =>
             Number(a.archived) - Number(b.archived) ||
@@ -298,10 +343,19 @@ export async function saveArticle(
   };
 
   const saveLocalCache = (mode: ArticleSyncMode, errMsg?: string) => {
+    saveLocalBarcodeEntry(ownerUid, targetId, draft.barcode);
+    const localBarcodes = loadLocalBarcodeMap(ownerUid);
     const cached = loadCachedArticles(ownerUid);
     const existing = cached.find((a) => a.id === targetId);
+    const mergedBarcode =
+      draft.barcode !== undefined
+        ? draft.barcode.trim().toUpperCase() || undefined
+        : localBarcodes[targetId] || existing?.barcode;
     const merged: ArticleMaster = {
       ...localRecord,
+      barcode: mergedBarcode,
+      ean: draft.ean?.trim().toUpperCase() || existing?.ean,
+      barcodes: draft.barcodes ?? existing?.barcodes,
       createdAtMs: existing?.createdAtMs || nowMs,
       hargaModal: isOwner ? built.hargaModal : existing?.hargaModal,
     };

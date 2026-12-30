@@ -16,7 +16,7 @@ import {
   productCategoryLabel,
 } from "../types/models";
 import { formatNumber, formatRupiah, parseLongInput } from "../utils/formatters";
-import { findArticleForSku, parseSkuCode } from "../utils/skuParser";
+import { parseSkuCode, resolveSkuScan, type SkuMatchSource } from "../utils/skuParser";
 import { BarcodeScannerBar } from "./BarcodeScannerBar";
 
 interface QuickScanSalesPanelProps {
@@ -30,8 +30,10 @@ interface QuickScanSalesPanelProps {
 }
 
 interface ActiveScanSnapshot {
+  rawBarcode: string;
   sku: string;
   articleCode: string;
+  matchSource: SkuMatchSource;
   categoryCode: string;
   categoryName: string;
   colorName: string;
@@ -51,8 +53,10 @@ export function QuickScanSalesPanel({
   onQuickSave,
   onNotify,
 }: QuickScanSalesPanelProps) {
+  const [rawBarcode, setRawBarcode] = useState("");
   const [rawSku, setRawSku] = useState("");
   const [articleCode, setArticleCode] = useState("");
+  const [matchSource, setMatchSource] = useState<SkuMatchSource>("NONE");
   const [categoryCode, setCategoryCode] = useState("");
   const [categoryName, setCategoryName] = useState("");
   const [colorName, setColorName] = useState("");
@@ -69,11 +73,13 @@ export function QuickScanSalesPanel({
 
   const qtyInputRef = useRef<HTMLInputElement | null>(null);
 
-  const matchedArticle = useMemo(
-    () => (rawSku.trim() ? findArticleForSku(rawSku, articles) : null),
-    [rawSku, articles]
+  const resolvedScan = useMemo(
+    () => resolveSkuScan(rawBarcode || rawSku, articles),
+    [rawBarcode, rawSku, articles]
   );
-  const parsedSku = useMemo(() => parseSkuCode(rawSku), [rawSku]);
+  const matchedArticle = resolvedScan.matchedArticle;
+  const parsedSku = useMemo(() => parseSkuCode(rawBarcode || rawSku), [rawBarcode, rawSku]);
+  const isUnmappedNumeric = Boolean(rawBarcode && resolvedScan.isUnmappedNumeric && !articleCode);
 
   const masterPrice = matchedArticle?.hargaDefault ?? 0;
   const isPriceLocked = Boolean(matchedArticle && masterPrice > 0 && role === "SPG");
@@ -102,8 +108,10 @@ export function QuickScanSalesPanel({
   );
 
   const captureSnapshot = (): ActiveScanSnapshot => ({
+    rawBarcode,
     sku: rawSku,
     articleCode,
+    matchSource,
     categoryCode,
     categoryName,
     colorName,
@@ -115,8 +123,10 @@ export function QuickScanSalesPanel({
   });
 
   const resetForNextScan = (refocusScanner = true) => {
+    setRawBarcode("");
     setRawSku("");
     setArticleCode("");
+    setMatchSource("NONE");
     setCategoryCode("");
     setCategoryName("");
     setColorName("");
@@ -134,34 +144,39 @@ export function QuickScanSalesPanel({
   };
 
   const handleScan = (incoming: string) => {
-    const clean = incoming.trim().toUpperCase().replace(/\s+/g, "");
+    const clean = incoming
+      .replace(/[\u0000-\u001F\u007F\r\n\t]+/g, "")
+      .trim()
+      .toUpperCase()
+      .replace(/\s+/g, "");
     if (!clean) return;
 
     setUndoSnapshot(captureSnapshot());
 
-    // Scanning the exact same SKU again increments Qty quickly
-    if (rawSku && rawSku.toUpperCase() === clean) {
+    // Scanning the exact same raw barcode again increments Qty quickly
+    if (rawBarcode && rawBarcode === clean) {
       const nextQty = Math.min(10_000_000, Math.max(1, qtyNum) + 1);
       setQtyText(String(nextQty));
-      setLastScanLabel(`${clean} (+1 → ${nextQty} pcs)`);
+      setLastScanLabel(`Raw: ${clean} → SKU: ${articleCode || "Belum terdaftar"} (+1 → ${nextQty} pcs)`);
       return;
     }
 
-    const parsed = parseSkuCode(clean);
-    const matched = findArticleForSku(clean, articles);
+    const resolved = resolveSkuScan(clean, articles);
+    const matched = resolved.matchedArticle;
 
-    const nextArticleCode = matched?.articleCode || parsed.articleCode || clean;
-    const nextCatCode = matched?.categoryCode || parsed.categoryCode || "";
-    const nextCatName =
-      matched?.categoryName || parsed.categoryName || parsed.categoryCode || "";
-    const nextColor =
-      matched?.colorName || parsed.colorName || parsed.colorCode || "";
-    const nextSize = parsed.size || "";
+    // Never overwrite articleCode with raw digits-only barcode unless exact barcode matched Master SKU
+    const nextArticleCode = resolved.resolvedArticleCode;
+    const nextCatCode = resolved.resolvedCategoryCode;
+    const nextCatName = resolved.resolvedCategoryName;
+    const nextColor = resolved.resolvedColorName;
+    const nextSize = resolved.resolvedSize;
     const nextPrice =
       matched && matched.hargaDefault > 0 ? String(matched.hargaDefault) : "";
 
-    setRawSku(clean);
+    setRawBarcode(clean);
+    setRawSku(resolved.isUnmappedNumeric ? "" : nextArticleCode || clean);
     setArticleCode(nextArticleCode);
+    setMatchSource(resolved.matchSource);
     setCategoryCode(nextCatCode);
     setCategoryName(nextCatName);
     setColorName(nextColor);
@@ -169,10 +184,24 @@ export function QuickScanSalesPanel({
     setPriceText(nextPrice);
     setQtyText("1");
     setSchemeId(defaultScheme.id);
+
+    if (resolved.isUnmappedNumeric) {
+      setLastScanLabel(`Raw: ${clean} → SKU: Belum terpetakan (barcode angka)`);
+      onNotify(
+        `Barcode angka ${clean} belum terpetakan di Master SKU. Tidak di-auto-parse agar kode artikel tidak rusak.`,
+        "error"
+      );
+      return;
+    }
+
+    const sourceTag =
+      resolved.matchSource === "EXACT_BARCODE"
+        ? "Barcode"
+        : matched
+        ? "Master"
+        : "Parser";
     setLastScanLabel(
-      `${nextArticleCode}${nextSize ? ` · ${nextSize}` : ""}${
-        matched ? " (Master)" : " (Parser)"
-      }`
+      `Raw: ${clean} → SKU: ${nextArticleCode}${nextSize ? ` · ${nextSize}` : ""} (${sourceTag})`
     );
 
     if (!matched || matched.hargaDefault <= 0) {
@@ -193,8 +222,10 @@ export function QuickScanSalesPanel({
 
   const handleUndo = () => {
     if (!undoSnapshot) return;
+    setRawBarcode(undoSnapshot.rawBarcode);
     setRawSku(undoSnapshot.sku);
     setArticleCode(undoSnapshot.articleCode);
+    setMatchSource(undoSnapshot.matchSource);
     setCategoryCode(undoSnapshot.categoryCode);
     setCategoryName(undoSnapshot.categoryName);
     setColorName(undoSnapshot.colorName);
@@ -213,7 +244,7 @@ export function QuickScanSalesPanel({
   };
 
   const handleSaveAndContinue = async () => {
-    if (!rawSku.trim()) {
+    if (!rawBarcode.trim() && !rawSku.trim()) {
       onNotify("Scan atau masukkan SKU terlebih dahulu.", "error");
       setScannerFocusTick((t) => t + 1);
       return;
@@ -228,6 +259,10 @@ export function QuickScanSalesPanel({
       return;
     }
 
+    const safeArticleCode = (
+      articleCode || (!parsedSku.isNumericOnly ? parsedSku.articleCode : "")
+    ).trim();
+
     const draft: DailySaleItemDraft = {
       id: `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
       category: salesCategory,
@@ -235,8 +270,9 @@ export function QuickScanSalesPanel({
       scheme: activeScheme,
       qtyText: String(qtyNum),
       priceText: String(priceNum),
-      sku: rawSku.trim().toUpperCase(),
-      articleCode: articleCode || parsedSku.articleCode,
+      sku: (safeArticleCode || (!parsedSku.isNumericOnly ? rawSku : "")).trim().toUpperCase(),
+      rawBarcode: rawBarcode.trim().toUpperCase(),
+      articleCode: safeArticleCode,
       colorName: colorName.trim(),
       size: size.trim(),
     };
@@ -249,12 +285,21 @@ export function QuickScanSalesPanel({
 
   // Single-line compact readout string
   const summaryParts = [
-    articleCode || parsedSku.articleCode || rawSku,
+    articleCode || (!parsedSku.isNumericOnly ? parsedSku.articleCode : "") || "Belum terpetakan",
     categoryName || (categoryCode ? categoryCode : ""),
     colorName,
     size,
     priceNum > 0 ? formatRupiah(priceNum) : "",
   ].filter(Boolean);
+
+  const matchBadgeLabel =
+    matchSource === "EXACT_BARCODE"
+      ? "Barcode"
+      : matchedArticle
+      ? "Master"
+      : isUnmappedNumeric
+      ? "Angka"
+      : "Parser";
 
   return (
     <div className="quick-scan-panel" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
@@ -280,37 +325,66 @@ export function QuickScanSalesPanel({
           minHeight: 42,
         }}
       >
-        {rawSku ? (
+        {rawBarcode || rawSku ? (
           <div
             style={{
               display: "flex",
-              alignItems: "center",
-              gap: 6,
+              flexDirection: "column",
+              gap: 3,
               minWidth: 0,
               flex: 1,
               overflow: "hidden",
             }}
           >
-            <span
-              className={`badge ${matchedArticle ? "badge-emerald" : "badge-indigo"}`}
-              style={{ flexShrink: 0, padding: "2px 7px", fontSize: 10.5 }}
-            >
-              <Sparkles size={10} />
-              {matchedArticle ? "Master" : "Parser"}
-            </span>
-            <span
+            <div
               style={{
-                fontSize: 12.5,
-                fontWeight: 700,
+                display: "flex",
+                alignItems: "center",
+                gap: 6,
+                minWidth: 0,
+                overflow: "hidden",
+              }}
+            >
+              <span
+                className={`badge ${
+                  isUnmappedNumeric
+                    ? "badge-amber"
+                    : matchedArticle
+                    ? "badge-emerald"
+                    : "badge-indigo"
+                }`}
+                style={{ flexShrink: 0, padding: "2px 7px", fontSize: 10.5 }}
+              >
+                <Sparkles size={10} />
+                {matchBadgeLabel}
+              </span>
+              <span
+                style={{
+                  fontSize: 12.5,
+                  fontWeight: 700,
+                  whiteSpace: "nowrap",
+                  overflow: "hidden",
+                  textOverflow: "ellipsis",
+                  minWidth: 0,
+                }}
+                title={summaryParts.join(" · ")}
+              >
+                {summaryParts.join(" · ")}
+              </span>
+            </div>
+            <div
+              className="faint"
+              style={{
+                fontSize: 11,
+                fontFamily: "monospace",
                 whiteSpace: "nowrap",
                 overflow: "hidden",
                 textOverflow: "ellipsis",
-                minWidth: 0,
               }}
-              title={summaryParts.join(" · ")}
+              title={`Raw: ${rawBarcode || rawSku} -> SKU: ${articleCode || "Belum terpetakan"}`}
             >
-              {summaryParts.join(" · ")}
-            </span>
+              Raw: {rawBarcode || rawSku} {"->"} SKU: {articleCode || "Belum terpetakan"}
+            </div>
           </div>
         ) : (
           <span className="muted" style={{ fontSize: 12.5 }}>
@@ -318,7 +392,7 @@ export function QuickScanSalesPanel({
           </span>
         )}
 
-        {rawSku && (
+        {(rawBarcode || rawSku) && (
           <button
             type="button"
             className="btn btn-sm"
@@ -539,7 +613,7 @@ export function QuickScanSalesPanel({
             <button
               type="button"
               className="btn btn-primary quick-scan-action-btn"
-              disabled={saving || !rawSku.trim()}
+              disabled={saving || (!rawBarcode.trim() && !rawSku.trim())}
               onClick={() => void handleSaveAndContinue()}
             >
               <Save size={14} />

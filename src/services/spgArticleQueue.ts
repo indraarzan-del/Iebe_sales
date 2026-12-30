@@ -102,7 +102,9 @@ export async function autoRegisterSkuOrQueue(params: {
   const clean = params.rawSku.trim().toUpperCase().replace(/\s+/g, "");
   if (clean.length < 4) return "SKIPPED";
   const parsed = parseSkuCode(clean);
-  if (!parsed.articleCode) return "SKIPPED";
+  if (parsed.isNumericOnly || !parsed.hasSkuPattern || !parsed.articleCode) {
+    return "SKIPPED";
+  }
 
   const alreadyExists = params.existingArticles.some(
     (a) =>

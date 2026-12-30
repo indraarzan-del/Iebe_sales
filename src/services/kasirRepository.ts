@@ -1455,10 +1455,22 @@ export async function saveDailySalesBatch(
     const discountAmount = Math.max(0, subtotal - net);
     const storedDiscountLabel =
       p1 === 0 && p2 === 0 ? "" : (item.scheme.label || formatDiscountLabel(p1, p2)).slice(0, 20);
+    const displayCode = (
+      item.articleCode?.trim() ||
+      item.sku?.trim() ||
+      item.rawBarcode?.trim() ||
+      ""
+    ).toUpperCase();
+    const rawDiff =
+      item.rawBarcode?.trim() &&
+      item.rawBarcode.trim().toUpperCase() !== displayCode
+        ? `[${item.rawBarcode.trim().toUpperCase()}]`
+        : "";
     const skuParts = [
-      item.sku?.trim() ? item.sku.trim().toUpperCase() : "",
+      displayCode,
       item.colorName?.trim() || "",
       item.size?.trim() || "",
+      rawDiff,
     ].filter(Boolean);
     const combinedNote = [skuParts.join(" "), (params.note ?? "").trim()]
       .filter(Boolean)

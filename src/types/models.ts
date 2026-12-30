@@ -228,6 +228,10 @@ export interface ArticleMaster {
   archived: boolean;
   needsReview?: boolean;
   source: ArticleSource;
+  /** Optional local/imported barcode or EAN mapping (not required in Firestore rules). */
+  barcode?: string;
+  ean?: string;
+  barcodes?: string[];
   updatedByEmail?: string;
   createdAtMs: number;
   updatedAtMs: number;
@@ -259,6 +263,7 @@ export interface DailySaleItemDraft {
   qtyText: string;
   priceText: string;
   sku?: string;
+  rawBarcode?: string;
   articleCode?: string;
   colorName?: string;
   size?: string;
