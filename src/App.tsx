@@ -312,6 +312,9 @@ function AuthenticatedWorkspace({
     return (
       <div className="auth-page">
         <div className="auth-card" style={{ textAlign: "center" }}>
+          <div className="brand-mark brand-mark-hero">
+            <img src="./icons/iebe-logo.png" alt="Logo ie-be" />
+          </div>
           <strong>Memverifikasi Akses Workspace...</strong>
           <div className="muted" style={{ fontSize: 13 }}>
             Menghubungkan akun {user.email} ke database IE-BE Sales.
@@ -382,7 +385,9 @@ function AuthenticatedWorkspace({
       {/* Desktop Sidebar */}
       <aside className="app-sidebar">
         <div className="sidebar-brand">
-          <div className="brand-mark">IE</div>
+          <div className="brand-mark">
+            <img src="./icons/iebe-logo.png" alt="Logo ie-be" />
+          </div>
           <div style={{ minWidth: 0 }}>
             <div className="brand-title">{profile?.storeName || "IE-BE Sales"}</div>
             <div className="brand-sub">Role: {session.role}</div>
@@ -449,8 +454,8 @@ function AuthenticatedWorkspace({
       <div className="app-main-wrap">
         <header className="app-topbar">
           <div className="topbar-left">
-            <div className="brand-mark mobile-only" style={{ width: 32, height: 32, fontSize: 12 }}>
-              IE
+            <div className="brand-mark brand-mark-sm mobile-only">
+              <img src="./icons/iebe-logo.png" alt="Logo ie-be" />
             </div>
             <div style={{ minWidth: 0 }}>
               <div className="topbar-title">
@@ -793,6 +798,9 @@ export function App() {
     return (
       <div className="auth-page">
         <div className="auth-card" style={{ textAlign: "center" }}>
+          <div className="brand-mark brand-mark-hero">
+            <img src="./icons/iebe-logo.png" alt="Logo ie-be" />
+          </div>
           <strong>Memuat IE-BE Sales...</strong>
         </div>
       </div>

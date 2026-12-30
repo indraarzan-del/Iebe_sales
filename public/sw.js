@@ -1,5 +1,16 @@
-const CACHE_NAME = "iebe-kasirku-pwa-v1";
-const CORE_ASSETS = ["./", "./index.html", "./manifest.webmanifest", "./icons/icon-192.png", "./icons/icon.svg"];
+const CACHE_NAME = "iebe-kasirku-pwa-v2";
+const CORE_ASSETS = [
+  "./",
+  "./index.html",
+  "./manifest.webmanifest",
+  "./icons/iebe-logo.png",
+  "./icons/icon-192.png",
+  "./icons/icon-512.png",
+  "./icons/icon-512-maskable.png",
+  "./icons/apple-touch-icon.png",
+  "./icons/favicon-32.png",
+  "./icons/icon.svg",
+];
 
 self.addEventListener("install", (event) => {
   event.waitUntil(

@@ -19,8 +19,8 @@ export function AuthScreen({
     <div className="auth-page">
       <div className="auth-card">
         <div className="row-gap">
-          <div className="brand-mark" style={{ width: 46, height: 46, fontSize: 18 }}>
-            IE
+          <div className="brand-mark brand-mark-lg">
+            <img src="./icons/iebe-logo.png" alt="Logo ie-be" />
           </div>
           <div>
             <h1 style={{ margin: 0, fontSize: 22, fontWeight: 800 }}>IE-BE Sales Web</h1>

@@ -130,17 +130,59 @@ button:disabled {
 }
 
 .brand-mark {
-  width: 38px;
+  width: 54px;
   height: 38px;
-  border-radius: 11px;
-  background: linear-gradient(135deg, #0d7a5f, #18a57f);
-  color: #ffffff;
-  display: grid;
-  place-items: center;
-  font-weight: 800;
-  font-size: 15px;
+  border-radius: 10px;
+  background: #000000;
+  border: 1.5px solid rgba(16, 32, 25, 0.2);
+  padding: 2px 3px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   flex-shrink: 0;
-  box-shadow: 0 4px 12px rgba(13, 122, 95, 0.28);
+  overflow: hidden;
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.16);
+}
+
+.brand-mark img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+}
+
+.brand-mark-sm {
+  width: 44px;
+  height: 31px;
+  border-radius: 8px;
+  padding: 2px;
+}
+
+.brand-mark-lg {
+  width: 84px;
+  height: 58px;
+  border-radius: 14px;
+  padding: 4px 5px;
+}
+
+.brand-mark-hero {
+  width: 112px;
+  height: 78px;
+  border-radius: 16px;
+  padding: 5px 6px;
+  margin: 0 auto;
+}
+
+:root[data-theme="dark"] .brand-mark {
+  border-color: rgba(255, 255, 255, 0.26);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .brand-mark {
+    border-color: rgba(255, 255, 255, 0.26);
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45);
+  }
 }
 
 .brand-title {
