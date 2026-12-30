@@ -32,7 +32,6 @@ import { SettingsModal } from "./components/SettingsModal";
 import { StockMovementModal, type StockModalConfig } from "./components/StockMovementModal";
 import { StoreManagementModal } from "./components/StoreManagementModal";
 import { SyncStatusBadge, SyncStatusBanner } from "./components/SyncStatusBanner";
-import { SpgMobileShell } from "./components/spg/SpgMobileShell";
 import { FIREBASE_CONFIG, firebaseAuth, googleProvider } from "./firebase/config";
 import { AnalyticsPage } from "./pages/AnalyticsPage";
 import { ArticlesPage } from "./pages/ArticlesPage";
@@ -79,6 +78,7 @@ import {
   type WorkspaceSession,
 } from "./types/models";
 import { buildMonthlyRowsFromDailyEntries } from "./utils/formatters";
+import { listConfiguredSpgEmails, resolveSpgAssignedStores } from "./utils/spgScope";
 
 interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
@@ -162,6 +162,7 @@ function AuthenticatedWorkspace({
 
   const [activeTab, setActiveTab] = useState<KasirTab>("DASHBOARD");
   const [previewMode, setPreviewMode] = useState<"OWNER" | "SPG" | "GUDANG">("OWNER");
+  const [previewSpgEmail, setPreviewSpgEmail] = useState<string>("");
   const [selectedYear, setSelectedYear] = useState<number>(SPG_LOCKED_YEAR);
   const [channelFilter, setChannelFilter] = useState<ChannelFilter>("ALL");
   const [preselectedStoreId, setPreselectedStoreId] = useState<string | null>(null);
@@ -322,6 +323,37 @@ function AuthenticatedWorkspace({
         (session.role === "OWNER" && previewMode === "SPG"))
   );
 
+  const configuredSpgEmails = useMemo(
+    () => listConfiguredSpgEmails(profile),
+    [profile]
+  );
+
+  useEffect(() => {
+    if (
+      session?.role === "OWNER" &&
+      previewMode === "SPG" &&
+      configuredSpgEmails.length > 0 &&
+      (!previewSpgEmail || !configuredSpgEmails.includes(previewSpgEmail))
+    ) {
+      setPreviewSpgEmail(configuredSpgEmails[0]);
+    }
+  }, [session?.role, previewMode, configuredSpgEmails, previewSpgEmail]);
+
+  const spgScopedStores = useMemo(
+    () =>
+      resolveSpgAssignedStores({
+        stores,
+        session,
+        profile,
+        userDisplayName: user.displayName || profile?.displayName || "",
+        targetSpgEmail:
+          session?.role === "OWNER" && previewMode === "SPG"
+            ? previewSpgEmail
+            : session?.userEmail,
+      }),
+    [stores, session, profile, user.displayName, previewMode, previewSpgEmail]
+  );
+
   useEffect(() => {
     if (navItems.length > 0 && !navItems.some((item) => item.id === activeTab)) {
       setActiveTab(navItems[0].id);
@@ -446,35 +478,6 @@ function AuthenticatedWorkspace({
   }
 
   const ownerUid = session.workspaceOwnerUid;
-
-  // Routing khusus antarmuka Mobile-First SPG (tanpa sidebar/menu Admin/Gudang)
-  if (session.role === "SPG") {
-    return (
-      <SpgMobileShell
-        ownerUid={ownerUid}
-        userEmail={session.userEmail || user.email || ""}
-        displayName={user.displayName || profile?.displayName || session.userEmail || ""}
-        stores={stores}
-        articles={articles}
-        dailySales={dailySales}
-        opnames={opnames}
-        syncState={syncState}
-        syncError={syncError}
-        theme={theme}
-        onToggleTheme={onToggleTheme}
-        onRetrySync={() => setRetryCounter((c) => c + 1)}
-        onSignOut={onSignOut}
-        onArticleAdded={(art) => {
-          setArticles((prev) => [art, ...prev.filter((a) => a.id !== art.id)]);
-        }}
-        onOpnameAdded={(rec) => {
-          setOpnames((prev) => [rec, ...prev.filter((o) => o.id !== rec.id)]);
-        }}
-        onNotify={notify}
-        toasts={toasts}
-      />
-    );
-  }
 
   const handleQuickSale = (store: StoreOutlet) => {
     setPreselectedStoreId(store.id);
@@ -736,7 +739,8 @@ function AuthenticatedWorkspace({
             <InventoryPage
               ownerUid={ownerUid}
               role={session.role}
-              stores={stores}
+              isSpgMode={isSpgView}
+              stores={isSpgView ? spgScopedStores : stores}
               stockMovements={stockMovements}
               articles={articles}
               opnames={opnames}
@@ -767,7 +771,12 @@ function AuthenticatedWorkspace({
           {activeTab === "SPG_HOME" && (
             <SpgHomePage
               role={session.role}
-              stores={stores}
+              isSpgMode={isSpgView}
+              userEmail={session.userEmail || user.email || ""}
+              profile={profile}
+              previewSpgEmail={previewSpgEmail}
+              onSelectPreviewSpgEmail={setPreviewSpgEmail}
+              stores={isSpgView ? spgScopedStores : stores}
               dailySales={dailySales}
               stockMovements={stockMovements}
               onQuickSale={handleQuickSale}
@@ -782,7 +791,9 @@ function AuthenticatedWorkspace({
             <DailySalesPage
               ownerUid={ownerUid}
               role={session.role}
-              stores={stores}
+              isSpgMode={isSpgView}
+              defaultSpgName={user.displayName || profile?.displayName || session.userEmail || user.email || ""}
+              stores={isSpgView ? spgScopedStores : stores}
               dailySales={dailySales}
               discountSchemes={discountSchemes}
               articles={articles}
@@ -943,7 +954,8 @@ function AuthenticatedWorkspace({
         <StockMovementModal
           ownerUid={ownerUid}
           role={session.role}
-          stores={stores}
+          isSpgMode={isSpgView}
+          stores={isSpgView ? spgScopedStores : stores}
           existingMovements={stockMovements}
           articles={articles}
           config={stockModalConfig}

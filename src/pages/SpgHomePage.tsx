@@ -15,6 +15,7 @@ import type {
   MovementStatus,
   StockMovement,
   StoreOutlet,
+  UserProfile,
   WorkspaceRole,
 } from "../types/models";
 import {
@@ -28,6 +29,7 @@ import {
   filterMovementsForStockPeriod,
   isPendingReceipt,
   isPendingReturnApproval,
+  isWarehouseEntityId,
   resolveCurrentStockMonth,
 } from "../utils/analytics";
 import {
@@ -41,9 +43,15 @@ import {
   resolveSizeLabel,
   stripManualRefPrefix,
 } from "../utils/formatters";
+import { listConfiguredSpgEmails } from "../utils/spgScope";
 
 interface SpgHomePageProps {
   role: WorkspaceRole;
+  isSpgMode?: boolean;
+  userEmail?: string;
+  profile?: UserProfile | null;
+  previewSpgEmail?: string;
+  onSelectPreviewSpgEmail?: (email: string) => void;
   stores: StoreOutlet[];
   dailySales: DailySaleEntry[];
   stockMovements: StockMovement[];
@@ -62,6 +70,11 @@ interface SpgHomePageProps {
 
 export function SpgHomePage({
   role,
+  isSpgMode,
+  userEmail = "",
+  profile = null,
+  previewSpgEmail = "",
+  onSelectPreviewSpgEmail,
   stores,
   dailySales,
   stockMovements,
@@ -77,7 +90,20 @@ export function SpgHomePage({
   const [confirmNote, setConfirmNote] = useState("");
   const [busyId, setBusyId] = useState<string | null>(null);
 
-  const activeStores = useMemo(() => stores.filter((s) => s.active), [stores]);
+  const spgMode = Boolean(isSpgMode ?? role === "SPG");
+  const configuredSpgEmails = useMemo(
+    () => listConfiguredSpgEmails(profile),
+    [profile]
+  );
+
+  const activeStores = useMemo(
+    () => stores.filter((s) => s.active && !isWarehouseEntityId(s.id, s.name)),
+    [stores]
+  );
+  const activeStoreIdSet = useMemo(
+    () => new Set(activeStores.map((s) => s.id)),
+    [activeStores]
+  );
   const stockMonth = useMemo(
     () => resolveCurrentStockMonth(dailySales, stockMovements, SPG_LOCKED_YEAR),
     [dailySales, stockMovements]
@@ -102,12 +128,18 @@ export function SpgHomePage({
   );
 
   const pendingReceipts = useMemo(
-    () => stockMovements.filter(isPendingReceipt),
-    [stockMovements]
+    () =>
+      stockMovements.filter(
+        (m) => isPendingReceipt(m) && (!spgMode || activeStoreIdSet.has(m.storeId))
+      ),
+    [stockMovements, spgMode, activeStoreIdSet]
   );
   const pendingReturns = useMemo(
-    () => stockMovements.filter(isPendingReturnApproval),
-    [stockMovements]
+    () =>
+      stockMovements.filter(
+        (m) => isPendingReturnApproval(m) && (!spgMode || activeStoreIdSet.has(m.storeId))
+      ),
+    [stockMovements, spgMode, activeStoreIdSet]
   );
 
   const cutoffNotice = useMemo(() => computeSpgCutoffNoticeWib(), []);
@@ -145,12 +177,42 @@ export function SpgHomePage({
             <strong>{cutoffNotice}</strong>
             <div className="muted" style={{ fontSize: 12 }}>
               Periode aktif: <strong>{monthFullName(stockMonth)} {SPG_LOCKED_YEAR}</strong> ·{" "}
-              {activeStores.length} toko terhubung
+              {activeStores.length} toko ditugaskan
             </div>
           </div>
         </div>
-        <span className="badge badge-emerald">Role: {role}</span>
+        <span className="badge badge-emerald">
+          {spgMode ? `Mode SPG${userEmail ? ` · ${userEmail}` : ""}` : `Role: ${role}`}
+        </span>
       </div>
+
+      {role === "OWNER" && spgMode && onSelectPreviewSpgEmail && (
+        <div className="card-tint row-between" style={{ gap: 10, flexWrap: "wrap" }}>
+          <div style={{ fontSize: 12.5 }}>
+            <strong>Preview Daftar Toko Akun SPG</strong>
+            <div className="muted" style={{ fontSize: 11.5 }}>
+              Hanya menampilkan toko yang ditugaskan ke akun SPG terpilih (bukan seluruh 78 toko).
+            </div>
+          </div>
+          {configuredSpgEmails.length > 0 ? (
+            <select
+              className="select"
+              style={{ maxWidth: 280 }}
+              value={previewSpgEmail}
+              onChange={(e) => onSelectPreviewSpgEmail(e.target.value)}
+              aria-label="Pilih akun SPG untuk preview"
+            >
+              {configuredSpgEmails.map((em) => (
+                <option key={em} value={em}>
+                  {em} ({(profile?.spgStoreIdsMap?.[em] ?? []).length} toko)
+                </option>
+              ))}
+            </select>
+          ) : (
+            <span className="badge badge-amber">Belum ada akun SPG di Kelola Akses Tim</span>
+          )}
+        </div>
+      )}
 
       {/* Pending Incoming Shipments */}
       {pendingReceipts.length > 0 && (
@@ -275,7 +337,11 @@ export function SpgHomePage({
 
       {/* Assigned Stores List */}
       {snapshots.length === 0 ? (
-        <div className="empty-state">Belum ada toko yang ditugaskan ke akun ini.</div>
+        <div className="empty-state">
+          Belum ada toko yang ditugaskan ke akun SPG ini
+          {spgMode && (previewSpgEmail || userEmail) ? ` (${previewSpgEmail || userEmail})` : ""}. Hubungi
+          Owner/Admin untuk menetapkan penugasan toko di Setelan → Kelola Akses Tim.
+        </div>
       ) : (
         <div className="branch-grid">
           {snapshots.map((sn) => (

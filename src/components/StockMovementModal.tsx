@@ -82,6 +82,7 @@ export type StockModalConfig =
 interface StockMovementModalProps {
   ownerUid: string;
   role: WorkspaceRole;
+  isSpgMode?: boolean;
   stores: StoreOutlet[];
   existingMovements: StockMovement[];
   articles?: ArticleMaster[];
@@ -114,6 +115,7 @@ function makeItemDraft(includeCategoryMetadata: boolean, seed?: Partial<StockMov
 export function StockMovementModal({
   ownerUid,
   role,
+  isSpgMode,
   stores,
   existingMovements,
   articles = [],
@@ -122,6 +124,7 @@ export function StockMovementModal({
   onSaved,
   onNotify,
 }: StockMovementModalProps) {
+  const spgMode = Boolean(isSpgMode ?? role === "SPG");
   const isEdit = config.kind === "EDIT_MOVEMENT";
   const isGudangFlow =
     config.kind === "GUDANG_KIRIM" ||
@@ -1075,7 +1078,7 @@ export function StockMovementModal({
 
             {/* Multi-SKU & Size Items */}
             <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-              {!isEdit && (
+              {!isEdit && !spgMode && (
                 <BarcodeScannerBar
                   compact
                   onScan={handleBarcodeScan}

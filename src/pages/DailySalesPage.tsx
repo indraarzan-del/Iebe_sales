@@ -38,6 +38,8 @@ import { parseSkuCode, resolveSkuScan } from "../utils/skuParser";
 interface DailySalesPageProps {
   ownerUid: string;
   role: WorkspaceRole;
+  isSpgMode?: boolean;
+  defaultSpgName?: string;
   stores: StoreOutlet[];
   dailySales: DailySaleEntry[];
   discountSchemes: DiscountScheme[];
@@ -64,6 +66,8 @@ function makeSaleDraft(defaultScheme: DiscountScheme): DailySaleItemDraft {
 export function DailySalesPage({
   ownerUid,
   role,
+  isSpgMode,
+  defaultSpgName = "",
   stores,
   dailySales,
   discountSchemes,
@@ -71,6 +75,7 @@ export function DailySalesPage({
   preselectedStoreId,
   onNotify,
 }: DailySalesPageProps) {
+  const spgMode = Boolean(isSpgMode ?? role === "SPG");
   const canWriteMaster = role === "OWNER" || role === "SPV" || role === "GUDANG";
   const [pendingQueueCount, setPendingQueueCount] = useState(
     () => loadPendingSpgArticles(ownerUid).length
@@ -96,7 +101,16 @@ export function DailySalesPage({
     [availableSchemes]
   );
 
-  const [entryMode, setEntryMode] = useState<"QUICK_SCAN" | "MANUAL">("QUICK_SCAN");
+  const [entryMode, setEntryMode] = useState<"QUICK_SCAN" | "MANUAL">(
+    spgMode ? "MANUAL" : "QUICK_SCAN"
+  );
+  useEffect(() => {
+    if (spgMode && entryMode !== "MANUAL") {
+      setEntryMode("MANUAL");
+    }
+  }, [spgMode, entryMode]);
+
+  const [openDiscountRows, setOpenDiscountRows] = useState<Record<string, boolean>>({});
 
   const [selectedStoreId, setSelectedStoreId] = useState(
     preselectedStoreId || activeStores[0]?.id || ""
@@ -104,8 +118,8 @@ export function DailySalesPage({
   useEffect(() => {
     if (preselectedStoreId && activeStores.some((s) => s.id === preselectedStoreId)) {
       setSelectedStoreId(preselectedStoreId);
-    } else if (!activeStores.some((s) => s.id === selectedStoreId) && activeStores[0]) {
-      setSelectedStoreId(activeStores[0].id);
+    } else if (!activeStores.some((s) => s.id === selectedStoreId)) {
+      setSelectedStoreId(activeStores[0]?.id || "");
     }
   }, [preselectedStoreId, activeStores, selectedStoreId]);
 
@@ -115,10 +129,16 @@ export function DailySalesPage({
   );
 
   const [dateKey, setDateKey] = useState(todayDateKey());
-  const [spgName, setSpgName] = useState(selectedStore?.spgName || "");
+  const [spgName, setSpgName] = useState(
+    selectedStore?.spgName || (spgMode ? defaultSpgName : "")
+  );
   useEffect(() => {
-    if (selectedStore) setSpgName(selectedStore.spgName || "");
-  }, [selectedStore]);
+    if (selectedStore) {
+      setSpgName(selectedStore.spgName || (spgMode ? defaultSpgName : ""));
+    } else if (spgMode && defaultSpgName) {
+      setSpgName((prev) => prev || defaultSpgName);
+    }
+  }, [selectedStore, spgMode, defaultSpgName]);
 
   const [status, setStatus] = useState<EntryStatus>("ACTUAL");
   const [note, setNote] = useState("");
@@ -142,12 +162,22 @@ export function DailySalesPage({
     return { qty, gross, discount: Math.max(0, gross - net), net };
   }, [items]);
 
+  const allowedStoreIds = useMemo(
+    () => new Set(activeStores.map((s) => s.id)),
+    [activeStores]
+  );
+
   const todaysEntries = useMemo(
     () =>
       dailySales
-        .filter((e) => e.dateKey === dateKey && (!selectedStoreId || e.storeId === selectedStoreId))
+        .filter((e) => {
+          if (e.dateKey !== dateKey) return false;
+          if (spgMode && !allowedStoreIds.has(e.storeId)) return false;
+          if (selectedStoreId && e.storeId !== selectedStoreId) return false;
+          return true;
+        })
         .slice(0, 60),
-    [dailySales, dateKey, selectedStoreId]
+    [dailySales, dateKey, selectedStoreId, spgMode, allowedStoreIds]
   );
 
   const updateRow = (id: string, patch: Partial<DailySaleItemDraft>) => {
@@ -266,39 +296,66 @@ export function DailySalesPage({
       onNotify("Isi minimal 1 item penjualan dengan Qty >= 1.", "error");
       return;
     }
+    if (spgMode) {
+      const missingPrice = valid.some(
+        (i) => parseLongInput(i.priceText, 100_000_000_000) <= 0
+      );
+      if (missingPrice) {
+        onNotify("Isi Kategori, Qty (>= 1), dan Harga (> 0) pada setiap baris item.", "error");
+        return;
+      }
+    }
+    const resolvedSpgName = (
+      spgName.trim() ||
+      (spgMode ? defaultSpgName || selectedStore.spgName || "" : "")
+    ).trim();
+    const sanitizedItems = spgMode
+      ? valid.map((it) => ({
+          ...it,
+          sku: "",
+          rawBarcode: "",
+          articleCode: "",
+          colorName: "",
+          size: "",
+        }))
+      : valid;
+
     setSaving(true);
     try {
       await saveDailySalesBatch(ownerUid, {
         channel: selectedStore.channel,
         storeId: selectedStore.id,
         storeName: selectedStore.name,
-        spgName: spgName.trim(),
+        spgName: resolvedSpgName,
         dateKey,
-        items: valid,
+        items: sanitizedItems,
         status,
         note,
       });
 
       let queued = 0;
       let registered = 0;
-      for (const it of valid) {
-        if (!it.sku?.trim()) continue;
-        const res = await autoRegisterSkuOrQueue({
-          ownerUid,
-          isOwner: role === "OWNER",
-          canWriteMaster,
-          rawSku: it.sku,
-          fallbackColorName: it.colorName,
-          fallbackSize: it.size,
-          price: parseLongInput(it.priceText, 100_000_000_000),
-          existingArticles: articles,
-        });
-        if (res === "QUEUED_FOR_ADMIN") queued += 1;
-        else if (res === "SAVED_CLOUD" || res === "SAVED_LOCAL") registered += 1;
+      if (!spgMode) {
+        for (const it of valid) {
+          if (!it.sku?.trim()) continue;
+          const res = await autoRegisterSkuOrQueue({
+            ownerUid,
+            isOwner: role === "OWNER",
+            canWriteMaster,
+            rawSku: it.sku,
+            fallbackColorName: it.colorName,
+            fallbackSize: it.size,
+            price: parseLongInput(it.priceText, 100_000_000_000),
+            existingArticles: articles,
+          });
+          if (res === "QUEUED_FOR_ADMIN") queued += 1;
+          else if (res === "SAVED_CLOUD" || res === "SAVED_LOCAL") registered += 1;
+        }
+        setPendingQueueCount(loadPendingSpgArticles(ownerUid).length);
       }
-      setPendingQueueCount(loadPendingSpgArticles(ownerUid).length);
 
       setItems([makeSaleDraft(defaultZeroScheme)]);
+      setOpenDiscountRows({});
       setNote("");
       const extraNote =
         registered > 0
@@ -360,31 +417,35 @@ export function DailySalesPage({
         <div className="row-between" style={{ gap: 8, flexWrap: "wrap" }}>
           <div className="row-gap">
             <Receipt size={19} color="var(--emerald)" />
-            <h2 style={{ margin: 0, fontSize: 18 }}>Input Penjualan Harian</h2>
+            <h2 style={{ margin: 0, fontSize: 18 }}>
+              {spgMode ? "Input Manual Penjualan" : "Input Penjualan Harian"}
+            </h2>
           </div>
-          <div className="chip-row" style={{ gap: 6 }}>
-            <button
-              type="button"
-              className={`chip-btn ${entryMode === "QUICK_SCAN" ? "active" : ""}`}
-              style={{ minHeight: 34, padding: "5px 11px" }}
-              onClick={() => setEntryMode("QUICK_SCAN")}
-            >
-              <ScanBarcode size={13} />
-              Scan Cepat
-            </button>
-            <button
-              type="button"
-              className={`chip-btn ${entryMode === "MANUAL" ? "active" : ""}`}
-              style={{ minHeight: 34, padding: "5px 11px" }}
-              onClick={() => setEntryMode("MANUAL")}
-            >
-              <ListPlus size={13} />
-              Manual / Multi
-            </button>
-          </div>
+          {!spgMode && (
+            <div className="chip-row" style={{ gap: 6 }}>
+              <button
+                type="button"
+                className={`chip-btn ${entryMode === "QUICK_SCAN" ? "active" : ""}`}
+                style={{ minHeight: 34, padding: "5px 11px" }}
+                onClick={() => setEntryMode("QUICK_SCAN")}
+              >
+                <ScanBarcode size={13} />
+                Scan Cepat
+              </button>
+              <button
+                type="button"
+                className={`chip-btn ${entryMode === "MANUAL" ? "active" : ""}`}
+                style={{ minHeight: 34, padding: "5px 11px" }}
+                onClick={() => setEntryMode("MANUAL")}
+              >
+                <ListPlus size={13} />
+                Manual / Multi
+              </button>
+            </div>
+          )}
         </div>
 
-        {pendingQueueCount > 0 && (
+        {!spgMode && pendingQueueCount > 0 && (
           <div className="banner banner-amber" style={{ fontSize: 12 }}>
             <div>
               <strong>{pendingQueueCount} SKU baru dari SPG menunggu sinkronisasi ke Master SKU.</strong>
@@ -408,6 +469,13 @@ export function DailySalesPage({
           </div>
         )}
 
+        {spgMode && activeStores.length === 0 && (
+          <div className="banner banner-amber" style={{ fontSize: 12.5 }}>
+            Belum ada toko yang ditugaskan untuk akun SPG ini. Hubungi Owner/Admin untuk penugasan toko.
+          </div>
+        )}
+
+        {/* Header Transaksi (diisi sekali untuk seluruh baris item) */}
         <div className="grid-3">
           <div className="field-group">
             <label className="field-label">Toko / Cabang</label>
@@ -416,11 +484,15 @@ export function DailySalesPage({
               value={selectedStoreId}
               onChange={(e) => setSelectedStoreId(e.target.value)}
             >
-              {activeStores.map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.name} ({s.channel})
-                </option>
-              ))}
+              {activeStores.length === 0 ? (
+                <option value="">Belum ada toko ditugaskan</option>
+              ) : (
+                activeStores.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.name} ({s.channel})
+                  </option>
+                ))
+              )}
             </select>
           </div>
           <div className="field-group">
@@ -439,12 +511,12 @@ export function DailySalesPage({
               className="input"
               value={spgName}
               onChange={(e) => setSpgName(e.target.value)}
-              placeholder="Nama SPG bertugas"
+              placeholder={defaultSpgName || "Nama SPG bertugas"}
             />
           </div>
         </div>
 
-        {entryMode === "QUICK_SCAN" ? (
+        {!spgMode && entryMode === "QUICK_SCAN" ? (
           <QuickScanSalesPanel
             role={role}
             articles={articles}
@@ -478,10 +550,29 @@ export function DailySalesPage({
             const disc = computeSchemeDiscountAmount(sub, item.scheme.firstPct, item.scheme.secondPct);
             const eff = computeSchemeEffectivePercent(item.scheme.firstPct, item.scheme.secondPct);
 
+            const showDiscountRow = !spgMode || Boolean(openDiscountRows[item.id]);
+
             return (
               <div key={item.id} className="sku-item-card">
                 <div className="row-between">
-                  <span className="badge badge-neutral">Item #{idx + 1}</span>
+                  <div className="row-gap" style={{ gap: 6 }}>
+                    <span className="badge badge-neutral">Item #{idx + 1}</span>
+                    {spgMode && (
+                      <button
+                        type="button"
+                        className="chip-btn"
+                        style={{ minHeight: 28, padding: "2px 8px", fontSize: 11 }}
+                        onClick={() =>
+                          setOpenDiscountRows((prev) => ({
+                            ...prev,
+                            [item.id]: !prev[item.id],
+                          }))
+                        }
+                      >
+                        Diskon: {item.scheme.label}
+                      </button>
+                    )}
+                  </div>
                   <div className="row-gap">
                     <span className="tabular" style={{ fontWeight: 700, color: "var(--emerald)" }}>
                       Netto: {formatRupiah(net)}
@@ -505,6 +596,7 @@ export function DailySalesPage({
                     <select
                       className="select"
                       value={item.category}
+                      required={spgMode}
                       onChange={(e) => {
                         const cat = e.target.value as ProductCategory;
                         updateRow(item.id, {
@@ -522,10 +614,11 @@ export function DailySalesPage({
                   </div>
 
                   <div className="field-group">
-                    <label className="field-label">Qty (pcs)</label>
+                    <label className="field-label">Quantity (Qty)</label>
                     <input
                       type="number"
                       min={1}
+                      required={spgMode}
                       className="input tabular"
                       value={item.qtyText}
                       onChange={(e) => updateRow(item.id, { qtyText: e.target.value })}
@@ -533,19 +626,23 @@ export function DailySalesPage({
                   </div>
 
                   <div className="field-group">
-                    <label className="field-label">Harga Bandrol Satuan (Rp)</label>
+                    <label className="field-label">
+                      {spgMode ? "Harga (Rp)" : "Harga Bandrol Satuan (Rp)"}
+                    </label>
                     {(() => {
-                      const rowResolved = item.sku?.trim()
-                        ? resolveSkuScan(item.sku, articles)
-                        : null;
+                      const rowResolved =
+                        !spgMode && item.sku?.trim()
+                          ? resolveSkuScan(item.sku, articles)
+                          : null;
                       const rowMatch = rowResolved?.matchedArticle ?? null;
                       const lockedRowPrice = Boolean(
-                        role === "SPG" && rowMatch && rowMatch.hargaDefault > 0
+                        !spgMode && role === "SPG" && rowMatch && rowMatch.hargaDefault > 0
                       );
                       return (
                         <input
                           type="number"
-                          min={0}
+                          min={spgMode ? 1 : 0}
+                          required={spgMode}
                           readOnly={lockedRowPrice}
                           className="input tabular"
                           style={
@@ -564,96 +661,102 @@ export function DailySalesPage({
                   </div>
                 </div>
 
-                {/* Optional SKU / Artikel, Warna, Size with Auto-Lookup */}
-                <div className="grid-3">
-                  <div className="field-group">
-                    <label className="field-label">SKU / Artikel (Opsional)</label>
-                    <input
-                      type="text"
-                      className="input"
-                      value={item.sku ?? ""}
-                      onChange={(e) => handleSaleSkuChange(item.id, e.target.value)}
-                      placeholder="Misal: A1BP8006WHTM"
-                    />
-                  </div>
-                  <div className="field-group">
-                    <label className="field-label">Warna (Opsional)</label>
-                    <input
-                      type="text"
-                      className="input"
-                      value={item.colorName ?? ""}
-                      onChange={(e) => updateRow(item.id, { colorName: e.target.value })}
-                      placeholder="Otomatis dari SKU"
-                    />
-                  </div>
-                  <div className="field-group">
-                    <label className="field-label">Size (Opsional)</label>
-                    <select
-                      className="select"
-                      value={item.size ?? ""}
-                      onChange={(e) => updateRow(item.id, { size: e.target.value })}
-                    >
-                      <option value="">- Kosong -</option>
-                      {GARMENT_SIZES.map((sz) => (
-                        <option key={sz} value={sz}>
-                          {sz}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                </div>
-                {item.sku && item.sku.trim().length >= 3 && (() => {
-                  const res = resolveSkuScan(item.sku, articles);
-                  const m = res.matchedArticle;
-                  return (
-                    <div className="row-gap" style={{ fontSize: 11.5, gap: 6, flexWrap: "wrap" }}>
-                      <span
-                        className={`badge ${
-                          res.isUnmappedNumeric
-                            ? "badge-amber"
-                            : m
-                            ? "badge-emerald"
-                            : "badge-indigo"
-                        }`}
-                      >
-                        <Sparkles size={11} />
-                        {res.matchSource === "EXACT_BARCODE"
-                          ? "Exact Barcode"
-                          : m
-                          ? "Ditemukan di Master SKU"
-                          : res.isUnmappedNumeric
-                          ? "Barcode Angka (Belum Terpetakan)"
-                          : "Auto-Parse"}
-                      </span>
-                      {res.resolvedCategoryName && (
-                        <span className="badge badge-emerald">
-                          {res.resolvedCategoryName}
-                        </span>
-                      )}
-                      <span className="muted" style={{ fontFamily: "monospace" }}>
-                        Raw: {res.rawBarcode} {"->"} SKU: {res.resolvedArticleCode || "Belum terpetakan"}
-                        {res.resolvedColorName ? ` · ${res.resolvedColorName}` : ""}
-                        {res.resolvedSize ? ` · ${res.resolvedSize}` : ""}
-                      </span>
+                {/* Optional SKU / Artikel, Warna, Size (hidden in SPG mode) */}
+                {!spgMode && (
+                  <>
+                    <div className="grid-3">
+                      <div className="field-group">
+                        <label className="field-label">SKU / Artikel (Opsional)</label>
+                        <input
+                          type="text"
+                          className="input"
+                          value={item.sku ?? ""}
+                          onChange={(e) => handleSaleSkuChange(item.id, e.target.value)}
+                          placeholder="Misal: A1BP8006WHTM"
+                        />
+                      </div>
+                      <div className="field-group">
+                        <label className="field-label">Warna (Opsional)</label>
+                        <input
+                          type="text"
+                          className="input"
+                          value={item.colorName ?? ""}
+                          onChange={(e) => updateRow(item.id, { colorName: e.target.value })}
+                          placeholder="Otomatis dari SKU"
+                        />
+                      </div>
+                      <div className="field-group">
+                        <label className="field-label">Size (Opsional)</label>
+                        <select
+                          className="select"
+                          value={item.size ?? ""}
+                          onChange={(e) => updateRow(item.id, { size: e.target.value })}
+                        >
+                          <option value="">- Kosong -</option>
+                          {GARMENT_SIZES.map((sz) => (
+                            <option key={sz} value={sz}>
+                              {sz}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
                     </div>
-                  );
-                })()}
+                    {item.sku && item.sku.trim().length >= 3 && (() => {
+                      const res = resolveSkuScan(item.sku, articles);
+                      const m = res.matchedArticle;
+                      return (
+                        <div className="row-gap" style={{ fontSize: 11.5, gap: 6, flexWrap: "wrap" }}>
+                          <span
+                            className={`badge ${
+                              res.isUnmappedNumeric
+                                ? "badge-amber"
+                                : m
+                                ? "badge-emerald"
+                                : "badge-indigo"
+                            }`}
+                          >
+                            <Sparkles size={11} />
+                            {res.matchSource === "EXACT_BARCODE"
+                              ? "Exact Barcode"
+                              : m
+                              ? "Ditemukan di Master SKU"
+                              : res.isUnmappedNumeric
+                              ? "Barcode Angka (Belum Terpetakan)"
+                              : "Auto-Parse"}
+                          </span>
+                          {res.resolvedCategoryName && (
+                            <span className="badge badge-emerald">
+                              {res.resolvedCategoryName}
+                            </span>
+                          )}
+                          <span className="muted" style={{ fontFamily: "monospace" }}>
+                            Raw: {res.rawBarcode} {"->"} SKU: {res.resolvedArticleCode || "Belum terpetakan"}
+                            {res.resolvedColorName ? ` · ${res.resolvedColorName}` : ""}
+                            {res.resolvedSize ? ` · ${res.resolvedSize}` : ""}
+                          </span>
+                        </div>
+                      );
+                    })()}
+                  </>
+                )}
 
-                <div className="field-group">
-                  <label className="field-label">Skema Diskon</label>
-                  <div className="chip-row">
-                    {availableSchemes.map((sch) => (
-                      <button
-                        key={sch.id}
-                        type="button"
-                        className={`chip-btn ${item.scheme.id === sch.id ? "active" : ""}`}
-                        onClick={() => updateRow(item.id, { scheme: sch })}
-                      >
-                        {sch.label}
-                      </button>
-                    ))}
+                {showDiscountRow && (
+                  <div className="field-group">
+                    <label className="field-label">Skema Diskon</label>
+                    <div className="chip-row">
+                      {availableSchemes.map((sch) => (
+                        <button
+                          key={sch.id}
+                          type="button"
+                          className={`chip-btn ${item.scheme.id === sch.id ? "active" : ""}`}
+                          onClick={() => updateRow(item.id, { scheme: sch })}
+                        >
+                          {sch.label}
+                        </button>
+                      ))}
+                    </div>
                   </div>
-                </div>
+                )}
               </div>
             );
           })}

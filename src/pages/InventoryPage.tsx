@@ -11,7 +11,7 @@ import {
   Warehouse,
   X,
 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type {
   ArticleMaster,
   GarmentSize,
@@ -54,6 +54,7 @@ import { mapSkuCategoryCode, mapSkuColorCode, resolveSkuScan, type SkuMatchSourc
 interface InventoryPageProps {
   ownerUid: string;
   role: WorkspaceRole;
+  isSpgMode?: boolean;
   stores: StoreOutlet[];
   stockMovements: StockMovement[];
   articles: ArticleMaster[];
@@ -67,6 +68,7 @@ interface InventoryPageProps {
 export function InventoryPage({
   ownerUid,
   role,
+  isSpgMode,
   stores,
   stockMovements,
   articles,
@@ -76,8 +78,14 @@ export function InventoryPage({
   onArticleChanged,
   onNotify,
 }: InventoryPageProps) {
-  const canOpname = role === "OWNER" || role === "SPV" || role === "GUDANG";
-  const [tab, setTab] = useState<InventoryLocationType>(role === "SPG" ? "STORE" : "HO");
+  const spgMode = Boolean(isSpgMode ?? role === "SPG");
+  const canOpname = !spgMode && (role === "OWNER" || role === "SPV" || role === "GUDANG");
+  const [tab, setTab] = useState<InventoryLocationType>(spgMode ? "STORE" : "HO");
+  useEffect(() => {
+    if (spgMode && tab === "HO") {
+      setTab("STORE");
+    }
+  }, [spgMode, tab]);
   const [groupFilter, setGroupFilter] = useState<"ALL" | "RAMAYANA" | "MATAHARI">("ALL");
   const [storeFilter, setStoreFilter] = useState("ALL");
   const [catFilter, setCatFilter] = useState("ALL");
@@ -153,7 +161,20 @@ export function InventoryPage({
     [stockMovements, opnames, stores, articles]
   );
 
-  const activeRowsSource = tab === "HO" ? matrix.warehouseRows : matrix.storeRows;
+  const assignedStoreIdsSet = useMemo(
+    () => new Set(stores.filter((s) => s.active).map((s) => s.id)),
+    [stores]
+  );
+
+  const visibleStoreRows = useMemo(
+    () =>
+      spgMode
+        ? matrix.storeRows.filter((r) => assignedStoreIdsSet.has(r.storeId))
+        : matrix.storeRows,
+    [matrix.storeRows, spgMode, assignedStoreIdsSet]
+  );
+
+  const activeRowsSource = tab === "HO" ? matrix.warehouseRows : visibleStoreRows;
 
   const uniqueCategories = useMemo(
     () => Array.from(new Set(activeRowsSource.map((r) => r.categoryName).filter(Boolean))).sort(),
@@ -584,41 +605,45 @@ export function InventoryPage({
         </div>
 
         <div className="chip-row" style={{ marginTop: 12 }}>
-          <button
-            type="button"
-            className={`chip-btn ${tab === "HO" ? "active" : ""}`}
-            onClick={() => setTab("HO")}
-          >
-            <Warehouse size={14} />
-            Gudang Pusat (HO) ({matrix.warehouseRows.length})
-          </button>
+          {!spgMode && (
+            <button
+              type="button"
+              className={`chip-btn ${tab === "HO" ? "active" : ""}`}
+              onClick={() => setTab("HO")}
+            >
+              <Warehouse size={14} />
+              Gudang Pusat (HO) ({matrix.warehouseRows.length})
+            </button>
+          )}
           <button
             type="button"
             className={`chip-btn ${tab === "STORE" ? "active-indigo" : ""}`}
             onClick={() => setTab("STORE")}
           >
             <Package size={14} />
-            Stok Toko / Cabang ({matrix.storeRows.length})
+            Stok Toko / Cabang ({visibleStoreRows.length})
           </button>
         </div>
       </div>
 
-      {/* Scanner Bar (USB/Bluetooth HID + Centralized Kamera Modal) */}
-      <BarcodeScannerBar
-        useCentralModal
-        onScan={(code) => {
-          void handleInventoryScan(code);
-        }}
-        onUndo={() => {
-          void handleUndoInventoryScan();
-        }}
-        onError={(msg) => onNotify(msg, "error")}
-        canUndo={scanHistory.length > 0}
-        lastScanLabel={lastScanLabel}
-        placeholder="Scan barcode SKU untuk filter / buka Stock Opname..."
-      />
+      {/* Scanner Bar (hidden in SPG mode) */}
+      {!spgMode && (
+        <BarcodeScannerBar
+          useCentralModal
+          onScan={(code) => {
+            void handleInventoryScan(code);
+          }}
+          onUndo={() => {
+            void handleUndoInventoryScan();
+          }}
+          onError={(msg) => onNotify(msg, "error")}
+          canUndo={scanHistory.length > 0}
+          lastScanLabel={lastScanLabel}
+          placeholder="Scan barcode SKU untuk filter / buka Stock Opname..."
+        />
+      )}
 
-      {scanMappingDebug && (
+      {!spgMode && scanMappingDebug && (
         <div
           className={`card-tint row-between`}
           style={{
@@ -713,7 +738,7 @@ export function InventoryPage({
         </div>
       )}
 
-      {autoAddedNotice && (
+      {!spgMode && autoAddedNotice && (
         <div className="banner banner-amber" style={{ fontSize: 12.5, gap: 10, flexWrap: "wrap" }}>
           <div style={{ flex: 1, minWidth: 0 }}>
             <div className="row-gap" style={{ gap: 6, flexWrap: "wrap" }}>
