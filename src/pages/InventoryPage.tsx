@@ -108,6 +108,7 @@ export function InventoryPage({
   const [qeColorName, setQeColorName] = useState("");
   const [qePrice, setQePrice] = useState("0");
   const [qeSaving, setQeSaving] = useState(false);
+  const [autoOpenOpname, setAutoOpenOpname] = useState(true);
 
   const matrix = useMemo(
     () =>
@@ -228,6 +229,10 @@ export function InventoryPage({
     const parsed = parseSkuCode(rawCode);
     const searchToken = parsed.articleCode || rawCode;
     const prevSearch = searchText;
+    // Clear stale filters (e.g. previous article/category/color/status) so scan never gets stuck at 0 rows
+    setCatFilter("ALL");
+    setColorFilter("ALL");
+    setStatusFilter("ALL");
     setSearchText(searchToken);
     const catTxt = parsed.categoryName ? ` · ${parsed.categoryName}` : "";
     const colTxt = parsed.colorName ? ` · ${parsed.colorName}` : "";
@@ -327,27 +332,40 @@ export function InventoryPage({
 
     setScanHistory((prev) => [{ prevSearch, sku: rawCode, createdArticle }, ...prev.slice(0, 19)]);
 
-    // If user can opname, prefill Opname modal when exact row matches
+    // If user enables auto-open and can opname, open Opname modal only when row matches current location
     const matchedRow = activeRowsSource.find(
       (r) =>
         r.articleCode === parsed.articleCode &&
         (!parsed.colorCode || r.colorCode === parsed.colorCode)
     );
-    if (matchedRow && canOpname) {
-      const targetSz: GarmentSize = parsed.size || "L";
-      const sysQty = getSizeQtyFromRow(matchedRow, targetSz);
-      setOpLoc(matchedRow.locationType);
-      setOpStoreId(matchedRow.locationType === "HO" ? "HO" : matchedRow.storeId);
-      setOpSku(rawCode);
-      setOpSize(targetSz);
-      setOpSysQty(sysQty);
-      setOpActualQty(String(Math.max(0, sysQty)));
-      setOpDate(todayDateKey());
-      setOpReason("Scan barcode inventori");
-      setOpnameOpen(true);
-      onNotify(`Ditemukan ${matchedRow.articleCode} (${targetSz}) · Sistem: ${sysQty} pcs`, "success");
+    const activeLocLabel = tab === "HO" ? "Gudang Pusat (HO)" : "Stok Toko / Cabang";
+    if (autoOpenOpname && canOpname) {
+      if (matchedRow) {
+        const targetSz: GarmentSize = parsed.size || "L";
+        const sysQty = getSizeQtyFromRow(matchedRow, targetSz);
+        setOpLoc(matchedRow.locationType);
+        setOpStoreId(matchedRow.locationType === "HO" ? "HO" : matchedRow.storeId);
+        setOpSku(rawCode);
+        setOpSize(targetSz);
+        setOpSysQty(sysQty);
+        setOpActualQty(String(Math.max(0, sysQty)));
+        setOpDate(todayDateKey());
+        setOpReason("Scan barcode inventori");
+        setOpnameOpen(true);
+        onNotify(`Ditemukan ${matchedRow.articleCode} (${targetSz}) · Sistem: ${sysQty} pcs`, "success");
+      } else if (!createdArticle) {
+        onNotify(
+          `SKU ${searchToken} tidak ditemukan di ${activeLocLabel}. Filter diperbarui ke ${searchToken}.`,
+          "error"
+        );
+      }
     } else if (!createdArticle) {
-      onNotify(`Filter otomatis ke ${searchToken}${catTxt}`, "success");
+      onNotify(
+        matchedRow
+          ? `Filter otomatis ke ${searchToken}${catTxt}`
+          : `Filter disetel ke ${searchToken} (belum ada stok di ${activeLocLabel}).`,
+        "success"
+      );
     }
   };
 
@@ -516,18 +534,49 @@ export function InventoryPage({
         </div>
       </div>
 
-      {/* Scanner Bar (USB/Bluetooth HID + Kamera HP/Web) */}
+      {/* Scanner Bar (USB/Bluetooth HID + Centralized Kamera Modal) */}
       <BarcodeScannerBar
+        useCentralModal
         onScan={(code) => {
           void handleInventoryScan(code);
         }}
         onUndo={() => {
           void handleUndoInventoryScan();
         }}
+        onError={(msg) => onNotify(msg, "error")}
         canUndo={scanHistory.length > 0}
         lastScanLabel={lastScanLabel}
         placeholder="Scan barcode SKU untuk filter / buka Stock Opname..."
       />
+
+      {canOpname && (
+        <div
+          className="card-tint row-between"
+          style={{ padding: "8px 12px", fontSize: 12.5, gap: 8, flexWrap: "wrap" }}
+        >
+          <label
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              gap: 8,
+              cursor: "pointer",
+              fontWeight: 600,
+              userSelect: "none",
+            }}
+          >
+            <input
+              type="checkbox"
+              checked={autoOpenOpname}
+              onChange={(e) => setAutoOpenOpname(e.target.checked)}
+              style={{ width: 16, height: 16, accentColor: "var(--emerald)" }}
+            />
+            Auto-buka Input Stock Opname saat SKU cocok di lokasi aktif
+          </label>
+          <span className="faint" style={{ fontSize: 11.5 }}>
+            Lokasi aktif: <strong>{tab === "HO" ? "Gudang Pusat (HO)" : "Stok Toko / Cabang"}</strong>
+          </span>
+        </div>
+      )}
 
       {autoAddedNotice && (
         <div className="banner banner-amber" style={{ fontSize: 12.5, gap: 10, flexWrap: "wrap" }}>

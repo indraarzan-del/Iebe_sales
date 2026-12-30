@@ -243,7 +243,7 @@ export async function saveArticle(
   ownerUid: string,
   isOwner: boolean,
   draft: ArticleDraftInput
-): Promise<{ mode: ArticleSyncMode; article: ArticleMaster }> {
+): Promise<{ mode: ArticleSyncMode; article: ArticleMaster; errorMessage?: string }> {
   const actorEmail = (firebaseAuth.currentUser?.email ?? "").trim().toLowerCase().slice(0, 120);
   const built = buildArticleFields(ownerUid, isOwner, draft, actorEmail);
   const targetId =
@@ -272,22 +272,32 @@ export async function saveArticle(
     updatedAtMs: nowMs,
   };
 
-  try {
+  const writeToCloud = async (payload: Record<string, unknown>, tryUpdateFirst: boolean) => {
     const ref = doc(firestoreDb, "users", ownerUid, "articles", targetId);
-    if (draft.existingId) {
-      const { userId: _u, ...updateFields } = built.payload;
-      await updateDoc(ref, updateFields);
-    } else {
-      await setDoc(ref, {
-        ...built.payload,
-        createdAt: serverTimestamp(),
-      });
+    if (tryUpdateFirst) {
+      const { userId: _u, ...updateFields } = payload;
+      try {
+        await updateDoc(ref, updateFields);
+        return;
+      } catch (updErr) {
+        const code = String((updErr as { code?: string })?.code || "");
+        if (code === "not-found") {
+          await setDoc(ref, {
+            ...payload,
+            createdAt: serverTimestamp(),
+          });
+          return;
+        }
+        throw updErr;
+      }
     }
-    const cached = loadCachedArticles(ownerUid);
-    const next = [localRecord, ...cached.filter((a) => a.id !== targetId)];
-    saveCachedArticles(ownerUid, next);
-    return { mode: "FIRESTORE", article: localRecord };
-  } catch {
+    await setDoc(ref, {
+      ...payload,
+      createdAt: serverTimestamp(),
+    });
+  };
+
+  const saveLocalCache = (mode: ArticleSyncMode, errMsg?: string) => {
     const cached = loadCachedArticles(ownerUid);
     const existing = cached.find((a) => a.id === targetId);
     const merged: ArticleMaster = {
@@ -297,7 +307,38 @@ export async function saveArticle(
     };
     const next = [merged, ...cached.filter((a) => a.id !== targetId)];
     saveCachedArticles(ownerUid, next);
-    return { mode: "LOCAL_FALLBACK", article: merged };
+    return { mode, article: merged, errorMessage: errMsg };
+  };
+
+  try {
+    await writeToCloud(built.payload, Boolean(draft.existingId));
+    return saveLocalCache("FIRESTORE");
+  } catch (primaryErr) {
+    // Compatibility fallback if live Firestore rules don't yet include needsReview or inventory_scan_auto
+    const hasNewFields =
+      "needsReview" in built.payload || built.payload.source === "inventory_scan_auto";
+    if (hasNewFields) {
+      try {
+        const legacyPayload: Record<string, unknown> = { ...built.payload };
+        delete legacyPayload.needsReview;
+        if (legacyPayload.source === "inventory_scan_auto") {
+          legacyPayload.source = "AUTO_SKU";
+        }
+        await writeToCloud(legacyPayload, Boolean(draft.existingId));
+        return saveLocalCache("FIRESTORE");
+      } catch (legacyErr) {
+        const msg =
+          legacyErr instanceof Error
+            ? legacyErr.message
+            : primaryErr instanceof Error
+            ? primaryErr.message
+            : "Gagal sinkron ke Firestore";
+        return saveLocalCache("LOCAL_FALLBACK", msg);
+      }
+    }
+    const msg =
+      primaryErr instanceof Error ? primaryErr.message : "Gagal sinkron ke Firestore";
+    return saveLocalCache("LOCAL_FALLBACK", msg);
   }
 }
 

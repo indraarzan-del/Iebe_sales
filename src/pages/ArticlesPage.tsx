@@ -1,6 +1,7 @@
 import {
   Archive,
   ArchiveRestore,
+  Camera,
   Database,
   Download,
   Edit3,
@@ -39,6 +40,7 @@ import {
   mapSkuColorCode,
   parseSkuCode,
 } from "../utils/skuParser";
+import { normalizeScannedSku, openSkuCameraScanner } from "../utils/openSkuCameraScanner";
 
 interface ArticlesPageProps {
   ownerUid: string;
@@ -86,6 +88,7 @@ export function ArticlesPage({
 
   // Import Modal
   const fileRef = useRef<HTMLInputElement | null>(null);
+  const articleCodeInputRef = useRef<HTMLInputElement | null>(null);
   const [importOpen, setImportOpen] = useState(false);
   const [importRows, setImportRows] = useState<ParsedImportRow[]>([]);
   const [importFileName, setImportFileName] = useState("");
@@ -174,8 +177,10 @@ export function ArticlesPage({
   };
 
   const handleAutoParseCode = (rawInput: string) => {
-    const parsed = parseSkuCode(rawInput);
-    setArticleCode(rawInput.toUpperCase().replace(/\s+/g, ""));
+    const clean = normalizeScannedSku(rawInput);
+    const parsed = parseSkuCode(clean);
+    setArticleCode(clean);
+    articleCodeInputRef.current?.setCustomValidity("");
     if (!editing && parsed.categoryCode) {
       setCategoryCode(parsed.categoryCode);
       setCategoryName(parsed.categoryName);
@@ -188,6 +193,23 @@ export function ArticlesPage({
       setColorCode(parsed.colorCode);
       setColorName(parsed.colorName);
     }
+  };
+
+  const handleScanArticleCamera = () => {
+    openSkuCameraScanner({
+      title: "Scan SKU · Master Artikel",
+      targetInput: articleCodeInputRef.current,
+      autoEnter: false,
+      onDetected: (sku) => {
+        handleAutoParseCode(sku);
+        const parsed = parseSkuCode(sku);
+        onNotify(
+          `SKU terbaca: ${sku} (${parsed.categoryName || parsed.categoryCode || "Tanpa kategori"})`,
+          "success"
+        );
+      },
+      onError: (msg) => onNotify(msg, "error"),
+    });
   };
 
   const handleCategoryCodeChange = (val: string) => {
@@ -244,8 +266,8 @@ export function ArticlesPage({
       onNotify(
         res.mode === "FIRESTORE"
           ? "Artikel berhasil disimpan ke Firestore."
-          : "Artikel disimpan ke cache lokal (offline/menunggu sinkronisasi).",
-        "success"
+          : `Artikel disimpan lokal (${res.errorMessage || "offline/izin Firestore terbatas"}).`,
+        res.mode === "FIRESTORE" ? "success" : "error"
       );
     } catch (err) {
       onNotify(err instanceof Error ? err.message : "Gagal menyimpan artikel.", "error");
@@ -682,10 +704,22 @@ export function ArticlesPage({
             <form onSubmit={handleSaveForm}>
               <div className="modal-body">
                 <div className="field-group">
-                  <label className="field-label">
-                    Kode Artikel / Input SKU (contoh: A1BP8006WHTM)
-                  </label>
+                  <div className="row-between" style={{ gap: 8, marginBottom: 4 }}>
+                    <label className="field-label" style={{ margin: 0 }}>
+                      Kode Artikel / Input SKU (contoh: A1BP8006WHTM)
+                    </label>
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-indigo"
+                      style={{ minHeight: 34, padding: "4px 10px" }}
+                      onClick={handleScanArticleCamera}
+                    >
+                      <Camera size={14} />
+                      Scan Kamera
+                    </button>
+                  </div>
                   <input
+                    ref={articleCodeInputRef}
                     type="text"
                     className="input"
                     style={{ fontFamily: "monospace", textTransform: "uppercase" }}

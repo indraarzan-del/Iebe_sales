@@ -1,5 +1,6 @@
 import { Camera, CameraOff, RotateCcw, ScanBarcode, SwitchCamera } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { normalizeScannedSku, openSkuCameraScanner } from "../utils/openSkuCameraScanner";
 
 interface BarcodeScannerBarProps {
   onScan: (rawCode: string) => void;
@@ -9,6 +10,8 @@ interface BarcodeScannerBarProps {
   placeholder?: string;
   compact?: boolean;
   focusSignal?: number;
+  useCentralModal?: boolean;
+  onError?: (message: string) => void;
 }
 
 type FacingMode = "environment" | "user";
@@ -27,6 +30,8 @@ export function BarcodeScannerBar({
   placeholder = "Scan USB/Bluetooth HID lalu Enter (mis. A1BP8006WHTM)...",
   compact = false,
   focusSignal = 0,
+  useCentralModal = false,
+  onError,
 }: BarcodeScannerBarProps) {
   const [hidValue, setHidValue] = useState("");
   const [cameraOpen, setCameraOpen] = useState(false);
@@ -51,7 +56,7 @@ export function BarcodeScannerBar({
 
   const emitScan = useCallback(
     (raw: string) => {
-      const clean = raw.trim().toUpperCase().replace(/\s+/g, "");
+      const clean = normalizeScannedSku(raw);
       if (!clean) return;
       const now = Date.now();
       if (lastCodeRef.current.code === clean && now - lastCodeRef.current.at < COOLDOWN_MS) {
@@ -199,11 +204,31 @@ export function BarcodeScannerBar({
     }
   };
 
+  const handleOpenCameraClick = () => {
+    if (useCentralModal) {
+      openSkuCameraScanner({
+        title: "Scan Kamera Barcode / QR",
+        targetInput: hidInputRef.current,
+        autoEnter: true,
+        onDetected: (sku) => {
+          setFlashMsg(`Terbaca: ${sku}`);
+        },
+        onError: (msg) => {
+          setFlashMsg(msg);
+          onError?.(msg);
+        },
+      });
+      return;
+    }
+    void startCamera(facingMode);
+  };
+
   const handleHidKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.key === "Enter") {
       e.preventDefault();
-      if (hidValue.trim()) {
-        emitScan(hidValue);
+      const raw = e.currentTarget.value || hidValue;
+      if (raw.trim()) {
+        emitScan(raw);
         setHidValue("");
       }
     }
@@ -308,7 +333,7 @@ export function BarcodeScannerBar({
               type="button"
               className="btn btn-sm btn-indigo"
               style={{ minHeight: compact ? 36 : 40 }}
-              onClick={() => void startCamera(facingMode)}
+              onClick={handleOpenCameraClick}
             >
               <Camera size={14} />
               Scan Kamera
