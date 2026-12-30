@@ -1,4 +1,4 @@
-import { Camera, CameraOff, RotateCcw, ScanBarcode } from "lucide-react";
+import { Camera, CameraOff, RotateCcw, ScanBarcode, SwitchCamera } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 interface BarcodeScannerBarProps {
@@ -10,6 +10,8 @@ interface BarcodeScannerBarProps {
   compact?: boolean;
   focusSignal?: number;
 }
+
+type FacingMode = "environment" | "user";
 
 type NativeBarcodeDetectorCtor = new (opts?: { formats?: string[] }) => {
   detect: (source: HTMLVideoElement) => Promise<Array<{ rawValue?: string }>>;
@@ -28,6 +30,7 @@ export function BarcodeScannerBar({
 }: BarcodeScannerBarProps) {
   const [hidValue, setHidValue] = useState("");
   const [cameraOpen, setCameraOpen] = useState(false);
+  const [facingMode, setFacingMode] = useState<FacingMode>("environment");
   const [cameraStatus, setCameraStatus] = useState("");
   const [cameraEngine, setCameraEngine] = useState<"NONE" | "NATIVE" | "FALLBACK">("NONE");
   const [flashMsg, setFlashMsg] = useState("");
@@ -62,7 +65,7 @@ export function BarcodeScannerBar({
     [onScan]
   );
 
-  const stopCamera = useCallback(async () => {
+  const releaseTracks = useCallback(async () => {
     if (rafRef.current !== null) {
       cancelAnimationFrame(rafRef.current);
       rafRef.current = null;
@@ -88,92 +91,111 @@ export function BarcodeScannerBar({
         // Ignore clear errors
       }
     }
+  }, []);
+
+  const stopCamera = useCallback(async () => {
+    await releaseTracks();
     setCameraOpen(false);
     setCameraEngine("NONE");
     setCameraStatus("");
-  }, []);
+  }, [releaseTracks]);
 
   useEffect(() => {
     return () => {
-      void stopCamera();
+      void releaseTracks();
     };
-  }, [stopCamera]);
+  }, [releaseTracks]);
 
-  const startCamera = async () => {
-    setCameraOpen(true);
-    setCameraStatus("Membuka kamera...");
-    const nativeCtor = (window as unknown as { BarcodeDetector?: NativeBarcodeDetectorCtor })
-      .BarcodeDetector;
+  const startCamera = useCallback(
+    async (mode: FacingMode) => {
+      await releaseTracks();
+      setCameraOpen(true);
+      setCameraStatus("Membuka kamera...");
+      const nativeCtor = (window as unknown as { BarcodeDetector?: NativeBarcodeDetectorCtor })
+        .BarcodeDetector;
 
-    // 1) Prefer native BarcodeDetector when available
-    if (nativeCtor && navigator.mediaDevices?.getUserMedia) {
-      try {
-        const stream = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: { ideal: "environment" } },
-          audio: false,
-        });
-        streamRef.current = stream;
-        if (videoRef.current) {
-          videoRef.current.srcObject = stream;
-          await videoRef.current.play();
-        }
-        const detector = new nativeCtor({
-          formats: ["code_128", "code_39", "ean_13", "ean_8", "qr_code", "upc_a"],
-        });
-        setCameraEngine("NATIVE");
-        setCameraStatus("Kamera aktif (BarcodeDetector)");
-
-        const tick = async () => {
-          if (!videoRef.current || !streamRef.current) return;
-          try {
-            const found = await detector.detect(videoRef.current);
-            if (found.length > 0 && found[0].rawValue) {
-              emitScan(found[0].rawValue);
-            }
-          } catch {
-            // Keep scanning smoothly
+      // 1) Prefer native BarcodeDetector when available
+      if (nativeCtor && navigator.mediaDevices?.getUserMedia) {
+        try {
+          const stream = await navigator.mediaDevices.getUserMedia({
+            video: {
+              facingMode: { ideal: mode },
+              width: { ideal: 720 },
+              height: { ideal: 720 },
+            },
+            audio: false,
+          });
+          streamRef.current = stream;
+          if (videoRef.current) {
+            videoRef.current.srcObject = stream;
+            await videoRef.current.play();
           }
+          const detector = new nativeCtor({
+            formats: ["code_128", "code_39", "ean_13", "ean_8", "qr_code", "upc_a"],
+          });
+          setCameraEngine("NATIVE");
+          setCameraStatus(mode === "user" ? "Kamera depan aktif" : "Kamera aktif");
+
+          const tick = async () => {
+            if (!videoRef.current || !streamRef.current) return;
+            try {
+              const found = await detector.detect(videoRef.current);
+              if (found.length > 0 && found[0].rawValue) {
+                emitScan(found[0].rawValue);
+              }
+            } catch {
+              // Keep scanning smoothly
+            }
+            rafRef.current = requestAnimationFrame(() => {
+              void tick();
+            });
+          };
           rafRef.current = requestAnimationFrame(() => {
             void tick();
           });
-        };
-        rafRef.current = requestAnimationFrame(() => {
-          void tick();
-        });
-        return;
-      } catch {
-        // Fall through to html5-qrcode JS fallback
-        if (streamRef.current) {
-          streamRef.current.getTracks().forEach((t) => t.stop());
-          streamRef.current = null;
+          return;
+        } catch {
+          await releaseTracks();
         }
       }
-    }
 
-    // 2) Fallback JS scanner via lazy-loaded html5-qrcode
-    try {
-      setCameraEngine("FALLBACK");
-      setCameraStatus("Memuat scanner kamera fallback (JS)...");
-      const mod = await import("html5-qrcode");
-      const scanner = new mod.Html5Qrcode(readerIdRef.current);
-      html5ScannerRef.current = scanner as unknown as { stop: () => Promise<void>; clear: () => void };
-      await scanner.start(
-        { facingMode: "environment" },
-        { fps: 10, qrbox: { width: 240, height: 110 } },
-        (decodedText) => {
-          emitScan(decodedText);
-        },
-        () => {
-          // Ignore per-frame decode misses
-        }
-      );
-      setCameraStatus("Kamera aktif (Fallback JS)");
-    } catch (err) {
-      setCameraStatus(
-        err instanceof Error
-          ? `Kamera gagal dibuka: ${err.message}. Gunakan scanner USB/input manual.`
-          : "Kamera tidak tersedia. Gunakan scanner USB/input manual."
-      );
+      // 2) Fallback JS scanner via lazy-loaded html5-qrcode
+      try {
+        setCameraEngine("FALLBACK");
+        setCameraStatus("Memuat scanner JS...");
+        const mod = await import("html5-qrcode");
+        const scanner = new mod.Html5Qrcode(readerIdRef.current);
+        html5ScannerRef.current = scanner as unknown as {
+          stop: () => Promise<void>;
+          clear: () => void;
+        };
+        await scanner.start(
+          { facingMode: mode },
+          { fps: 10, aspectRatio: 1.0, qrbox: { width: 196, height: 196 } },
+          (decodedText) => {
+            emitScan(decodedText);
+          },
+          () => {
+            // Ignore per-frame decode misses
+          }
+        );
+        setCameraStatus(mode === "user" ? "Kamera depan (JS)" : "Kamera aktif (JS)");
+      } catch (err) {
+        setCameraStatus(
+          err instanceof Error
+            ? "Kamera gagal dibuka"
+            : "Kamera tidak tersedia"
+        );
+      }
+    },
+    [emitScan, releaseTracks]
+  );
+
+  const handleSwitchCamera = () => {
+    const nextMode: FacingMode = facingMode === "environment" ? "user" : "environment";
+    setFacingMode(nextMode);
+    if (cameraOpen) {
+      void startCamera(nextMode);
     }
   };
 
@@ -197,9 +219,63 @@ export function BarcodeScannerBar({
         padding: compact ? 10 : 12,
       }}
     >
-      <div className="row-between" style={{ gap: 8, flexWrap: "wrap" }}>
-        <div className="row-gap" style={{ gap: 6, flex: 1, minWidth: 220 }}>
-          <ScanBarcode size={17} color="var(--emerald)" />
+      {/* Compact Square Centered QR Camera Preview */}
+      {cameraOpen && (
+        <div className="qr-scanner-wrap">
+          <div className="qr-scanner-frame" aria-label="Area scan kotak QR">
+            <video
+              ref={videoRef}
+              playsInline
+              muted
+              className="qr-scanner-video"
+              style={{
+                display: cameraEngine === "NATIVE" ? "block" : "none",
+              }}
+            />
+            <div
+              id={readerIdRef.current}
+              className="qr-reader-host"
+              style={{
+                display: cameraEngine === "FALLBACK" ? "block" : "none",
+              }}
+            />
+            <div className="qr-corner-overlay" aria-hidden="true">
+              <span className="qr-corner tl" />
+              <span className="qr-corner tr" />
+              <span className="qr-corner bl" />
+              <span className="qr-corner br" />
+              <span className="qr-scan-line" />
+            </div>
+            {cameraStatus && <div className="qr-status-pill">{cameraStatus}</div>}
+          </div>
+
+          <div className="row-gap" style={{ gap: 6, justifyContent: "center" }}>
+            <button
+              type="button"
+              className="btn btn-sm"
+              style={{ minHeight: 36 }}
+              onClick={handleSwitchCamera}
+            >
+              <SwitchCamera size={14} />
+              Ganti Kamera
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm btn-soft-danger"
+              style={{ minHeight: 36 }}
+              onClick={() => void stopCamera()}
+            >
+              <CameraOff size={14} />
+              Tutup
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Compact Manual / USB-HID Scan Input Row (always below QR box) */}
+      <div className="row-between" style={{ gap: 6, flexWrap: "wrap" }}>
+        <div className="row-gap" style={{ gap: 6, flex: 1, minWidth: 200 }}>
+          <ScanBarcode size={16} color="var(--emerald)" />
           <input
             ref={hidInputRef}
             type="text"
@@ -214,6 +290,7 @@ export function BarcodeScannerBar({
           <button
             type="button"
             className="btn btn-sm btn-primary"
+            style={{ minHeight: compact ? 36 : 40 }}
             onClick={() => {
               if (hidValue.trim()) {
                 emitScan(hidValue);
@@ -226,18 +303,22 @@ export function BarcodeScannerBar({
         </div>
 
         <div className="row-gap" style={{ gap: 6 }}>
-          <button
-            type="button"
-            className={`btn btn-sm ${cameraOpen ? "btn-soft-danger" : "btn-indigo"}`}
-            onClick={() => (cameraOpen ? void stopCamera() : void startCamera())}
-          >
-            {cameraOpen ? <CameraOff size={14} /> : <Camera size={14} />}
-            {cameraOpen ? "Tutup Kamera" : "Scan Kamera"}
-          </button>
+          {!cameraOpen && (
+            <button
+              type="button"
+              className="btn btn-sm btn-indigo"
+              style={{ minHeight: compact ? 36 : 40 }}
+              onClick={() => void startCamera(facingMode)}
+            >
+              <Camera size={14} />
+              Scan Kamera
+            </button>
+          )}
           {onUndo && (
             <button
               type="button"
               className="btn btn-sm"
+              style={{ minHeight: compact ? 36 : 40 }}
               disabled={!canUndo}
               onClick={onUndo}
               title="Batalkan scan / baris terakhir"
@@ -251,54 +332,16 @@ export function BarcodeScannerBar({
 
       {(flashMsg || lastScanLabel) && (
         <div className="row-between" style={{ fontSize: 11.5, gap: 8, flexWrap: "wrap" }}>
-          <span style={{ color: flashMsg.startsWith("Anti-") ? "var(--amber)" : "var(--emerald)", fontWeight: 600 }}>
+          <span
+            style={{
+              color: flashMsg.startsWith("Anti-") ? "var(--amber)" : "var(--emerald)",
+              fontWeight: 600,
+            }}
+          >
             {flashMsg || `Terakhir: ${lastScanLabel}`}
           </span>
           {lastScanLabel && flashMsg && (
             <span className="faint">Terakhir: {lastScanLabel}</span>
-          )}
-        </div>
-      )}
-
-      {cameraOpen && (
-        <div
-          style={{
-            borderRadius: 10,
-            overflow: "hidden",
-            border: "1px solid var(--border)",
-            background: "#000",
-            position: "relative",
-          }}
-        >
-          <video
-            ref={videoRef}
-            playsInline
-            muted
-            style={{
-              width: "100%",
-              maxHeight: 220,
-              objectFit: "cover",
-              display: cameraEngine === "NATIVE" ? "block" : "none",
-            }}
-          />
-          <div
-            id={readerIdRef.current}
-            style={{
-              width: "100%",
-              display: cameraEngine === "FALLBACK" ? "block" : "none",
-            }}
-          />
-          {cameraStatus && (
-            <div
-              style={{
-                padding: "6px 10px",
-                fontSize: 11.5,
-                color: "#fff",
-                background: "rgba(0,0,0,0.68)",
-              }}
-            >
-              {cameraStatus}
-            </div>
           )}
         </div>
       )}
