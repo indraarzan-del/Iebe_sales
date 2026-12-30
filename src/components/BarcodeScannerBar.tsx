@@ -8,6 +8,7 @@ interface BarcodeScannerBarProps {
   lastScanLabel?: string;
   placeholder?: string;
   compact?: boolean;
+  focusSignal?: number;
 }
 
 type NativeBarcodeDetectorCtor = new (opts?: { formats?: string[] }) => {
@@ -23,6 +24,7 @@ export function BarcodeScannerBar({
   lastScanLabel = "",
   placeholder = "Scan USB/Bluetooth HID lalu Enter (mis. A1BP8006WHTM)...",
   compact = false,
+  focusSignal = 0,
 }: BarcodeScannerBarProps) {
   const [hidValue, setHidValue] = useState("");
   const [cameraOpen, setCameraOpen] = useState(false);
@@ -36,6 +38,13 @@ export function BarcodeScannerBar({
   const rafRef = useRef<number | null>(null);
   const html5ScannerRef = useRef<{ stop: () => Promise<void>; clear: () => void } | null>(null);
   const readerIdRef = useRef(`iebe_qr_reader_${Math.random().toString(36).slice(2, 8)}`);
+  const hidInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (focusSignal > 0 && hidInputRef.current) {
+      hidInputRef.current.focus();
+    }
+  }, [focusSignal]);
 
   const emitScan = useCallback(
     (raw: string) => {
@@ -192,6 +201,7 @@ export function BarcodeScannerBar({
         <div className="row-gap" style={{ gap: 6, flex: 1, minWidth: 220 }}>
           <ScanBarcode size={17} color="var(--emerald)" />
           <input
+            ref={hidInputRef}
             type="text"
             className="input"
             style={{ minHeight: compact ? 36 : 40, flex: 1 }}

@@ -1,5 +1,6 @@
-import { Copy, Database, Plus, Receipt, Sparkles, Trash2 } from "lucide-react";
+import { Copy, Database, ListPlus, Plus, Receipt, ScanBarcode, Sparkles, Trash2 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
+import { QuickScanSalesPanel } from "../components/QuickScanSalesPanel";
 import type {
   ArticleMaster,
   DailySaleEntry,
@@ -88,6 +89,15 @@ export function DailySalesPage({
     [discountSchemes, ownerUid]
   );
 
+  const defaultZeroScheme = useMemo(
+    () =>
+      availableSchemes.find((s) => s.firstPct === 0 && s.secondPct === 0) ??
+      availableSchemes[0],
+    [availableSchemes]
+  );
+
+  const [entryMode, setEntryMode] = useState<"QUICK_SCAN" | "MANUAL">("QUICK_SCAN");
+
   const [selectedStoreId, setSelectedStoreId] = useState(
     preselectedStoreId || activeStores[0]?.id || ""
   );
@@ -113,7 +123,7 @@ export function DailySalesPage({
   const [status, setStatus] = useState<EntryStatus>("ACTUAL");
   const [note, setNote] = useState("");
   const [items, setItems] = useState<DailySaleItemDraft[]>(() => [
-    makeSaleDraft(availableSchemes[0]),
+    makeSaleDraft(defaultZeroScheme),
   ]);
   const [saving, setSaving] = useState(false);
 
@@ -144,6 +154,67 @@ export function DailySalesPage({
     setItems((prev) => prev.map((r) => (r.id === id ? { ...r, ...patch } : r)));
   };
 
+  const handleQuickSave = async (
+    draft: DailySaleItemDraft,
+    itemNote?: string
+  ): Promise<boolean> => {
+    if (!selectedStore) {
+      onNotify("Pilih toko terlebih dahulu.", "error");
+      return false;
+    }
+    setSaving(true);
+    try {
+      await saveDailySalesBatch(ownerUid, {
+        channel: selectedStore.channel,
+        storeId: selectedStore.id,
+        storeName: selectedStore.name,
+        spgName: spgName.trim(),
+        dateKey,
+        items: [draft],
+        status,
+        note: [itemNote, note].filter((x) => Boolean(x && x.trim())).join(" · "),
+      });
+
+      let extraNote = "";
+      if (draft.sku?.trim()) {
+        const res = await autoRegisterSkuOrQueue({
+          ownerUid,
+          isOwner: role === "OWNER",
+          canWriteMaster,
+          rawSku: draft.sku,
+          fallbackColorName: draft.colorName,
+          fallbackSize: draft.size,
+          price: parseLongInput(draft.priceText, 100_000_000_000),
+          existingArticles: articles,
+        });
+        setPendingQueueCount(loadPendingSpgArticles(ownerUid).length);
+        if (res === "SAVED_CLOUD" || res === "SAVED_LOCAL") {
+          extraNote = " · SKU baru didaftarkan";
+        } else if (res === "QUEUED_FOR_ADMIN") {
+          extraNote = " · SKU masuk antrean verifikasi";
+        }
+      }
+
+      const qtyVal = parseLongInput(draft.qtyText, 10_000_000);
+      const subVal = qtyVal * parseLongInput(draft.priceText, 100_000_000_000);
+      const netVal = computeSchemeNetAmount(
+        subVal,
+        draft.scheme.firstPct,
+        draft.scheme.secondPct
+      );
+      onNotify(
+        `Tersimpan: ${draft.articleCode || draft.sku} (${formatNumber(qtyVal)} pcs · ${formatRupiah(netVal)})${extraNote}.`,
+        "success"
+      );
+      return true;
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : "Gagal menyimpan penjualan.", "error");
+      return false;
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const handleSaleSkuChange = (id: string, rawSku: string) => {
     const parsed = parseSkuCode(rawSku);
     const matched = findArticleForSku(rawSku, articles);
@@ -151,7 +222,7 @@ export function DailySalesPage({
       prev.map((row) => {
         if (row.id !== id) return row;
         const nextPrice =
-          matched && matched.hargaDefault > 0 && !row.priceText.trim()
+          matched && matched.hargaDefault > 0 && (role === "SPG" || !row.priceText.trim())
             ? String(matched.hargaDefault)
             : row.priceText;
         return {
@@ -225,7 +296,7 @@ export function DailySalesPage({
       }
       setPendingQueueCount(loadPendingSpgArticles(ownerUid).length);
 
-      setItems([makeSaleDraft(availableSchemes[0])]);
+      setItems([makeSaleDraft(defaultZeroScheme)]);
       setNote("");
       const extraNote =
         registered > 0
@@ -284,14 +355,31 @@ export function DailySalesPage({
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
       <form className="card" onSubmit={handleSave} style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-        <div className="row-between">
+        <div className="row-between" style={{ gap: 8, flexWrap: "wrap" }}>
           <div className="row-gap">
             <Receipt size={19} color="var(--emerald)" />
             <h2 style={{ margin: 0, fontSize: 18 }}>Input Penjualan Harian</h2>
           </div>
-          <span className="badge badge-emerald">
-            {availableSchemes.length} Skema Diskon Aktif
-          </span>
+          <div className="chip-row" style={{ gap: 6 }}>
+            <button
+              type="button"
+              className={`chip-btn ${entryMode === "QUICK_SCAN" ? "active" : ""}`}
+              style={{ minHeight: 34, padding: "5px 11px" }}
+              onClick={() => setEntryMode("QUICK_SCAN")}
+            >
+              <ScanBarcode size={13} />
+              Scan Cepat
+            </button>
+            <button
+              type="button"
+              className={`chip-btn ${entryMode === "MANUAL" ? "active" : ""}`}
+              style={{ minHeight: 34, padding: "5px 11px" }}
+              onClick={() => setEntryMode("MANUAL")}
+            >
+              <ListPlus size={13} />
+              Manual / Multi
+            </button>
+          </div>
         </div>
 
         {pendingQueueCount > 0 && (
@@ -354,6 +442,18 @@ export function DailySalesPage({
           </div>
         </div>
 
+        {entryMode === "QUICK_SCAN" ? (
+          <QuickScanSalesPanel
+            role={role}
+            articles={articles}
+            availableSchemes={availableSchemes}
+            defaultScheme={defaultZeroScheme}
+            saving={saving}
+            onQuickSave={handleQuickSave}
+            onNotify={onNotify}
+          />
+        ) : (
+        <>
         {/* Item rows */}
         <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
           <div className="row-between">
@@ -361,7 +461,7 @@ export function DailySalesPage({
             <button
               type="button"
               className="btn btn-sm btn-soft-emerald"
-              onClick={() => setItems((prev) => [...prev, makeSaleDraft(availableSchemes[0])])}
+              onClick={() => setItems((prev) => [...prev, makeSaleDraft(defaultZeroScheme)])}
             >
               <Plus size={14} />
               Tambah Baris
@@ -432,14 +532,32 @@ export function DailySalesPage({
 
                   <div className="field-group">
                     <label className="field-label">Harga Bandrol Satuan (Rp)</label>
-                    <input
-                      type="number"
-                      min={0}
-                      className="input tabular"
-                      value={item.priceText}
-                      onChange={(e) => updateRow(item.id, { priceText: e.target.value })}
-                      placeholder="Misal: 199000"
-                    />
+                    {(() => {
+                      const rowMatch = item.sku?.trim()
+                        ? findArticleForSku(item.sku, articles)
+                        : null;
+                      const lockedRowPrice = Boolean(
+                        role === "SPG" && rowMatch && rowMatch.hargaDefault > 0
+                      );
+                      return (
+                        <input
+                          type="number"
+                          min={0}
+                          readOnly={lockedRowPrice}
+                          className="input tabular"
+                          style={
+                            lockedRowPrice
+                              ? { background: "var(--bg-subtle)", cursor: "not-allowed" }
+                              : undefined
+                          }
+                          value={item.priceText}
+                          onChange={(e) => {
+                            if (!lockedRowPrice) updateRow(item.id, { priceText: e.target.value });
+                          }}
+                          placeholder="Misal: 199000"
+                        />
+                      );
+                    })()}
                   </div>
                 </div>
 
@@ -566,6 +684,8 @@ export function DailySalesPage({
             {saving ? "Menyimpan..." : "Simpan Penjualan"}
           </button>
         </div>
+        </>
+        )}
       </form>
 
       {/* Daily log for selected date */}
@@ -605,7 +725,22 @@ export function DailySalesPage({
                         {entry.spgName || "-"} · {entry.status}
                       </div>
                     </td>
-                    <td>{entry.productCategory}</td>
+                    <td>
+                      <div>{entry.productCategory}</div>
+                      {entry.note && (() => {
+                        const firstToken = entry.note.split(/[\s·]+/)[0] || "";
+                        const parsed = firstToken.length >= 5 ? parseSkuCode(firstToken) : null;
+                        const label =
+                          parsed && parsed.isKnownCategory
+                            ? `${entry.note.slice(0, 32)} · ${parsed.categoryName}`
+                            : entry.note.slice(0, 40);
+                        return (
+                          <div className="faint" style={{ fontSize: 11 }}>
+                            {label}
+                          </div>
+                        );
+                      })()}
+                    </td>
                     <td>{entry.discountLabel || "Normal"}</td>
                     <td className="r tabular">{formatNumber(entry.qty)}</td>
                     <td className="r tabular" style={{ fontWeight: 700, color: "var(--emerald)" }}>
