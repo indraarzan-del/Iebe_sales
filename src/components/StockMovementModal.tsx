@@ -1,6 +1,7 @@
 import { CheckSquare, Copy, Database, Plus, Printer, Sparkles, Square, Trash2, X } from "lucide-react";
 import { useMemo, useState } from "react";
 import { BarcodeScannerBar } from "./BarcodeScannerBar";
+import { ArticlePhotoThumb } from "./ArticlePhotoThumb";
 import type {
   ArticleMaster,
   MovementType,
@@ -206,6 +207,7 @@ export function StockMovementModal({
   });
 
   const [previewOpen, setPreviewOpen] = useState(false);
+  const [showSjPhotos, setShowSjPhotos] = useState(false);
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [quickSavingId, setQuickSavingId] = useState<string | null>(null);
@@ -591,6 +593,7 @@ export function StockMovementModal({
       articles,
       note: combinedNote,
       hideCategory,
+      showPhotos: showSjPhotos,
     });
     printHtmlDocument(html);
   };
@@ -1381,6 +1384,26 @@ export function StockMovementModal({
                   </div>
                 </div>
 
+                <label
+                  style={{
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: 8,
+                    fontSize: 12,
+                    fontWeight: 600,
+                    cursor: "pointer",
+                    userSelect: "none",
+                  }}
+                >
+                  <input
+                    type="checkbox"
+                    checked={showSjPhotos}
+                    onChange={(e) => setShowSjPhotos(e.target.checked)}
+                    style={{ width: 16, height: 16, accentColor: "var(--emerald)" }}
+                  />
+                  Tampilkan foto produk saat cetak Surat Jalan (nonaktif = hemat tinta)
+                </label>
+
                 <div className="grid-2">
                   <div className="field-group">
                     <label className="field-label">Kota Surat</label>
@@ -1534,6 +1557,7 @@ export function StockMovementModal({
                   <table className="data-table">
                     <thead>
                       <tr>
+                        {showSjPhotos && <th className="c" style={{ width: 46 }}>Foto</th>}
                         <th>Artikel / Barang</th>
                         <th className="c">Warna</th>
                         <th className="c">S</th>
@@ -1553,6 +1577,17 @@ export function StockMovementModal({
                           .join(" ");
                         return (
                           <tr key={row.key}>
+                            {showSjPhotos && (
+                              <td className="c">
+                                <div style={{ display: "inline-flex", justifyContent: "center" }}>
+                                  <ArticlePhotoThumb
+                                    src={row.photoSrc}
+                                    alt={row.artikel}
+                                    size={30}
+                                  />
+                                </div>
+                              </td>
+                            )}
                             <td>
                               <strong>{row.artikel}</strong>
                               <div className="faint" style={{ fontSize: 10.5 }}>

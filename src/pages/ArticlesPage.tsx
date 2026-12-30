@@ -7,6 +7,8 @@ import {
   Edit3,
   FileJson,
   FileSpreadsheet,
+  ImagePlus,
+  Link2,
   Plus,
   Search,
   Sparkles,
@@ -41,6 +43,13 @@ import {
   parseSkuCode,
 } from "../utils/skuParser";
 import { normalizeScannedSku, openSkuCameraScanner } from "../utils/openSkuCameraScanner";
+import { ArticlePhotoThumb } from "../components/ArticlePhotoThumb";
+import {
+  compressArticleImageFile,
+  estimateDataUrlKb,
+  isValidHttpPhotoUrl,
+  resolveArticlePhoto,
+} from "../utils/articlePhoto";
 
 interface ArticlesPageProps {
   ownerUid: string;
@@ -83,11 +92,19 @@ export function ArticlesPage({
   const [hargaDefault, setHargaDefault] = useState("0");
   const [hargaModal, setHargaModal] = useState("");
   const [sizes, setSizes] = useState<string[]>([...GARMENT_SIZES]);
+  const [photoUrl, setPhotoUrl] = useState("");
+  const [photoData, setPhotoData] = useState("");
+  const [photoMeta, setPhotoMeta] = useState("");
+  const [photoError, setPhotoError] = useState("");
+  const [photoCompressing, setPhotoCompressing] = useState(false);
+  const [previewArticle, setPreviewArticle] = useState<ArticleMaster | null>(null);
   const [saving, setSaving] = useState(false);
   const [unknownCatHint, setUnknownCatHint] = useState(false);
 
   // Import Modal
   const fileRef = useRef<HTMLInputElement | null>(null);
+  const photoGalleryRef = useRef<HTMLInputElement | null>(null);
+  const photoCameraRef = useRef<HTMLInputElement | null>(null);
   const articleCodeInputRef = useRef<HTMLInputElement | null>(null);
   const [importOpen, setImportOpen] = useState(false);
   const [importRows, setImportRows] = useState<ParsedImportRow[]>([]);
@@ -157,6 +174,10 @@ export function ArticlesPage({
     setHargaDefault("0");
     setHargaModal("");
     setSizes([...GARMENT_SIZES]);
+    setPhotoUrl("");
+    setPhotoData("");
+    setPhotoMeta("");
+    setPhotoError("");
     setUnknownCatHint(false);
     setFormOpen(true);
   };
@@ -172,8 +193,39 @@ export function ArticlesPage({
     setHargaDefault(String(a.hargaDefault || 0));
     setHargaModal(a.hargaModal !== undefined ? String(a.hargaModal) : "");
     setSizes(a.sizes.length > 0 ? a.sizes : [...GARMENT_SIZES]);
+    setPhotoUrl(a.photoUrl || "");
+    setPhotoData(a.photoData || "");
+    setPhotoMeta(a.photoData ? `Foto tersimpan (~${estimateDataUrlKb(a.photoData)} KB)` : a.photoUrl ? "Sumber: URL eksternal" : "");
+    setPhotoError("");
     setUnknownCatHint(Boolean(a.categoryCode && !SKU_CATEGORY_MAP[a.categoryCode]));
     setFormOpen(true);
+  };
+
+  const handleSelectPhotoFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    setPhotoCompressing(true);
+    setPhotoError("");
+    try {
+      const compressed = await compressArticleImageFile(file);
+      setPhotoData(compressed.dataUrl);
+      setPhotoUrl("");
+      setPhotoMeta(`${compressed.width}×${compressed.height}px · ~${compressed.sizeKb} KB (terkompresi)`);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Gagal memproses foto.";
+      setPhotoError(msg);
+      onNotify(msg, "error");
+    } finally {
+      setPhotoCompressing(false);
+    }
+  };
+
+  const handleClearPhoto = () => {
+    setPhotoUrl("");
+    setPhotoData("");
+    setPhotoMeta("");
+    setPhotoError("");
   };
 
   const handleAutoParseCode = (rawInput: string) => {
@@ -252,6 +304,13 @@ export function ArticlesPage({
       onNotify("Kode artikel wajib diisi.", "error");
       return;
     }
+    const trimmedPhotoUrl = photoUrl.trim();
+    if (trimmedPhotoUrl && !isValidHttpPhotoUrl(trimmedPhotoUrl)) {
+      const msg = "URL foto harus diawali https:// atau http:// dan maksimal 2048 karakter.";
+      setPhotoError(msg);
+      onNotify(msg, "error");
+      return;
+    }
     setSaving(true);
     try {
       const parsed = parseSkuCode(articleCode);
@@ -272,13 +331,15 @@ export function ArticlesPage({
         archived: editing?.archived ?? false,
         needsReview: false,
         source: editing ? editing.source : "MANUAL",
+        photoUrl: trimmedPhotoUrl,
+        photoData: photoData || "",
       });
       setFormOpen(false);
       onNotify(
         res.mode === "FIRESTORE"
-          ? "Artikel berhasil disimpan ke Firestore."
+          ? res.errorMessage || "Artikel berhasil disimpan ke Firestore."
           : `Artikel disimpan lokal (${res.errorMessage || "offline/izin Firestore terbatas"}).`,
-        res.mode === "FIRESTORE" ? "success" : "error"
+        res.mode === "FIRESTORE" && !res.errorMessage ? "success" : "error"
       );
     } catch (err) {
       onNotify(err instanceof Error ? err.message : "Gagal menyimpan artikel.", "error");
@@ -600,6 +661,7 @@ export function ArticlesPage({
             <table className="data-table">
               <thead>
                 <tr>
+                  <th className="c" style={{ width: 52 }}>Foto</th>
                   <th>Kode Artikel</th>
                   <th>Nama Barang</th>
                   <th>Kategori</th>
@@ -612,8 +674,21 @@ export function ArticlesPage({
                 </tr>
               </thead>
               <tbody>
-                {filteredArticles.map((a) => (
+                {filteredArticles.map((a) => {
+                  const thumbSrc = resolveArticlePhoto(a);
+                  return (
                   <tr key={a.id} style={a.archived ? { opacity: 0.65 } : undefined}>
+                    <td className="c">
+                      <div style={{ display: "inline-flex", justifyContent: "center" }}>
+                        <ArticlePhotoThumb
+                          src={thumbSrc}
+                          alt={a.articleCode}
+                          size={40}
+                          onClick={thumbSrc ? () => setPreviewArticle(a) : undefined}
+                          title={thumbSrc ? `Lihat foto ${a.articleCode}` : "Belum ada foto"}
+                        />
+                      </div>
+                    </td>
                     <td>
                       <strong style={{ fontFamily: "monospace" }}>{a.articleCode}</strong>
                       {a.archived && (
@@ -690,7 +765,8 @@ export function ArticlesPage({
                       )}
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -877,16 +953,185 @@ export function ArticlesPage({
                     ))}
                   </div>
                 </div>
+
+                {/* Product Photo Upload / URL Section */}
+                <div className="field-group">
+                  <label className="field-label">Foto Produk (Opsional · Maks 800px Otomatis)</label>
+                  <div className="photo-upload-box">
+                    <ArticlePhotoThumb
+                      src={photoUrl.trim() || photoData}
+                      alt={articleCode || "Preview foto produk"}
+                      size={76}
+                    />
+                    <div className="photo-upload-controls">
+                      <input
+                        ref={photoGalleryRef}
+                        type="file"
+                        accept="image/*"
+                        style={{ display: "none" }}
+                        onChange={handleSelectPhotoFile}
+                      />
+                      <input
+                        ref={photoCameraRef}
+                        type="file"
+                        accept="image/*"
+                        capture="environment"
+                        style={{ display: "none" }}
+                        onChange={handleSelectPhotoFile}
+                      />
+                      <div className="row-gap" style={{ flexWrap: "wrap", gap: 6 }}>
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          disabled={photoCompressing}
+                          onClick={() => photoGalleryRef.current?.click()}
+                        >
+                          <ImagePlus size={14} />
+                          {photoUrl || photoData ? "Ganti dari Galeri" : "Pilih Foto"}
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-indigo"
+                          disabled={photoCompressing}
+                          onClick={() => photoCameraRef.current?.click()}
+                        >
+                          <Camera size={14} />
+                          Ambil Foto
+                        </button>
+                        {(photoUrl || photoData) && (
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-soft-danger"
+                            disabled={photoCompressing}
+                            onClick={handleClearPhoto}
+                          >
+                            <Trash2 size={13} />
+                            Hapus Foto
+                          </button>
+                        )}
+                      </div>
+
+                      <div style={{ position: "relative" }}>
+                        <Link2
+                          size={14}
+                          style={{ position: "absolute", left: 10, top: 12, color: "var(--text-faint)" }}
+                        />
+                        <input
+                          type="url"
+                          className="input"
+                          style={{ paddingLeft: 32, fontSize: 12.5 }}
+                          value={photoUrl}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setPhotoUrl(val);
+                            if (val.trim()) {
+                              setPhotoData("");
+                              setPhotoMeta("Sumber: URL eksternal");
+                            } else if (!photoData) {
+                              setPhotoMeta("");
+                            }
+                            setPhotoError("");
+                          }}
+                          placeholder="Atau tempel URL foto https://..."
+                        />
+                      </div>
+
+                      {photoCompressing && (
+                        <div className="muted" style={{ fontSize: 11.5 }}>
+                          Mengompres & menyesuaikan ukuran foto (maks 800px)...
+                        </div>
+                      )}
+                      {!photoCompressing && photoMeta && !photoError && (
+                        <div className="faint" style={{ fontSize: 11.5 }}>{photoMeta}</div>
+                      )}
+                      {photoError && (
+                        <div style={{ fontSize: 11.5, color: "var(--red)", fontWeight: 600 }}>
+                          {photoError}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </div>
               </div>
               <div className="modal-footer">
                 <button type="button" className="btn" onClick={() => setFormOpen(false)}>
                   Batal
                 </button>
-                <button type="submit" className="btn btn-primary" disabled={saving}>
+                <button type="submit" className="btn btn-primary" disabled={saving || photoCompressing}>
                   {saving ? "Menyimpan..." : "Simpan Artikel"}
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Article Detail / Photo Lightbox Modal */}
+      {previewArticle && (
+        <div
+          className="modal-backdrop"
+          onClick={() => setPreviewArticle(null)}
+          role="dialog"
+          aria-modal="true"
+          aria-label={`Detail foto ${previewArticle.articleCode}`}
+        >
+          <div
+            className="modal-card"
+            style={{ maxWidth: 460 }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="modal-header">
+              <strong style={{ fontFamily: "monospace" }}>
+                {previewArticle.articleCode} · {previewArticle.colorName || previewArticle.colorCode || "-"}
+              </strong>
+              <button
+                type="button"
+                className="btn-icon"
+                onClick={() => setPreviewArticle(null)}
+                aria-label="Tutup preview"
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <div className="modal-body" style={{ alignItems: "center", textAlign: "center" }}>
+              <div className="article-photo-preview-frame">
+                <img
+                  src={resolveArticlePhoto(previewArticle)}
+                  alt={previewArticle.namaBarang}
+                />
+              </div>
+              <div style={{ width: "100%", textAlign: "left", display: "flex", flexDirection: "column", gap: 4 }}>
+                <strong style={{ fontSize: 15 }}>{previewArticle.namaBarang}</strong>
+                <div className="muted" style={{ fontSize: 12.5 }}>
+                  Kategori: {previewArticle.categoryCode || "-"} · {previewArticle.categoryName || "-"}
+                </div>
+                <div className="muted" style={{ fontSize: 12.5 }}>
+                  Ukuran: {previewArticle.sizes.join(", ") || "-"}
+                </div>
+                <div style={{ fontSize: 14, fontWeight: 700, color: "var(--emerald)", marginTop: 2 }}>
+                  Harga Default: {formatRupiah(previewArticle.hargaDefault)}
+                </div>
+              </div>
+            </div>
+            <div className="modal-footer">
+              {canEdit && (
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => {
+                    const target = previewArticle;
+                    setPreviewArticle(null);
+                    openEditForm(target);
+                  }}
+                >
+                  <Edit3 size={14} />
+                  Edit Artikel
+                </button>
+              )}
+              <button type="button" className="btn btn-primary" onClick={() => setPreviewArticle(null)}>
+                Tutup
+              </button>
+            </div>
           </div>
         </div>
       )}

@@ -323,6 +323,7 @@ export interface SuratJalanPrintOptions {
   leftSignatureLabel?: string;
   rightSignatureLabel?: string;
   hideCategory?: boolean;
+  showPhotos?: boolean;
 }
 
 export function buildSuratJalanPrintHtml(params: SuratJalanPrintOptions): string {
@@ -340,6 +341,7 @@ export function buildSuratJalanPrintHtml(params: SuratJalanPrintOptions): string
     articles = [],
     note = "",
     extraHeaderLine = "",
+    showPhotos = false,
   } = params;
 
   const matrixRows = aggregateSuratJalanRows(items, articles);
@@ -362,8 +364,16 @@ export function buildSuratJalanPrintHtml(params: SuratJalanPrintOptions): string
         row.subtotal > 0 ? formatRupiah(row.subtotal) : "",
         row.keteranganNote || "",
       ].filter(Boolean);
+      const photoCell = showPhotos
+        ? `<td class="c sj-photo-cell">${
+            row.photoSrc
+              ? `<img src="${escapeHtml(row.photoSrc)}" alt="${escapeHtml(row.artikel)}" class="sj-photo-img" />`
+              : `<span class="sj-photo-empty">-</span>`
+          }</td>`
+        : "";
       return `<tr>
         <td class="c">${idx + 1}</td>
+        ${photoCell}
         <td>${escapeHtml(row.namaBarang)}</td>
         <td class="mono">${escapeHtml(row.artikel)}</td>
         <td class="c">${escapeHtml(row.warna)}</td>
@@ -383,10 +393,12 @@ export function buildSuratJalanPrintHtml(params: SuratJalanPrintOptions): string
   const fillerRows = Array.from({ length: minRows })
     .map(
       () => `<tr class="filler">
-        <td>&nbsp;</td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td>
+        <td>&nbsp;</td>${showPhotos ? "<td></td>" : ""}<td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td>
       </tr>`
     )
     .join("\n");
+  const totalColSpan = showPhotos ? 10 : 9;
+  const fullSummarySpan = showPhotos ? 12 : 11;
 
   return `<!DOCTYPE html>
 <html lang="id">
@@ -454,6 +466,9 @@ export function buildSuratJalanPrintHtml(params: SuratJalanPrintOptions): string
   td.c { text-align: center; }
   td.r { text-align: right; font-variant-numeric: tabular-nums; }
   td.mono { font-family: "Courier New", monospace; font-size: 9.8px; font-weight: 700; }
+  td.sj-photo-cell { padding: 2px; vertical-align: middle; }
+  .sj-photo-img { width: 32px; height: 32px; object-fit: cover; border-radius: 3px; border: 1px solid #999; display: block; margin: 0 auto; }
+  .sj-photo-empty { color: #999; font-size: 9px; }
   tr.filler td { height: 22px; }
   tr.total-row td { font-weight: 800; background: #f4f6f5; }
   tr.netto-row td { font-weight: 800; font-size: 11px; background: #e8eeec; }
@@ -538,8 +553,9 @@ export function buildSuratJalanPrintHtml(params: SuratJalanPrintOptions): string
     <table>
       <colgroup>
         <col style="width:32px;" />
-        <col style="width:20%;" />
-        <col style="width:12%;" />
+        ${showPhotos ? '<col style="width:42px;" />' : ""}
+        <col style="width:${showPhotos ? "18%" : "20%"};" />
+        <col style="width:${showPhotos ? "11%" : "12%"};" />
         <col style="width:10%;" />
         <col style="width:34px;" />
         <col style="width:34px;" />
@@ -548,11 +564,12 @@ export function buildSuratJalanPrintHtml(params: SuratJalanPrintOptions): string
         <col style="width:36px;" />
         <col style="width:46px;" />
         <col style="width:78px;" />
-        <col style="width:15%;" />
+        <col style="width:${showPhotos ? "14%" : "15%"};" />
       </colgroup>
       <thead>
         <tr>
           <th rowspan="2">No</th>
+          ${showPhotos ? '<th rowspan="2">Foto</th>' : ""}
           <th rowspan="2">Nama Barang</th>
           <th rowspan="2">Artikel</th>
           <th rowspan="2">WARNA</th>
@@ -573,7 +590,7 @@ export function buildSuratJalanPrintHtml(params: SuratJalanPrintOptions): string
         ${rowsHtml}
         ${fillerRows}
         <tr class="total-row">
-          <td colspan="9" class="r">TOTAL</td>
+          <td colspan="${totalColSpan}" class="r">TOTAL</td>
           <td class="r">${escapeHtml(formatNumber(totalJml))}</td>
           <td class="r"></td>
           <td class="r">${escapeHtml(totalGross > 0 ? formatRupiah(totalGross) : "-")}</td>
@@ -581,13 +598,13 @@ export function buildSuratJalanPrintHtml(params: SuratJalanPrintOptions): string
         ${
           discInfo.discountAmount > 0
             ? `<tr class="total-row">
-                <td colspan="11" class="r">POTONGAN DISCOUNT (${escapeHtml(discInfo.label)})</td>
+                <td colspan="${fullSummarySpan}" class="r">POTONGAN DISCOUNT (${escapeHtml(discInfo.label)})</td>
                 <td class="r">-${escapeHtml(formatRupiah(discInfo.discountAmount))}</td>
               </tr>`
             : ""
         }
         <tr class="netto-row">
-          <td colspan="11" class="r">NETTO</td>
+          <td colspan="${fullSummarySpan}" class="r">NETTO</td>
           <td class="r">${escapeHtml(discInfo.nettoAmount > 0 ? formatRupiah(discInfo.nettoAmount) : "Rp 0")}</td>
         </tr>
       </tbody>

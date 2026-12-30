@@ -439,6 +439,8 @@ service cloud.firestore {
              (!('archived' in data) || data.archived is bool) &&
              (!('needsReview' in data) || data.needsReview is bool) &&
              (!('source' in data) || data.source in ['MANUAL', 'IMPORT', 'AUTO_SKU', 'inventory_scan_auto']) &&
+             (!('photoUrl' in data) || (data.photoUrl is string && data.photoUrl.size() <= 2048 && (data.photoUrl == '' || data.photoUrl.matches('^https?://.*')))) &&
+             (!('photoData' in data) || (data.photoData is string && data.photoData.size() <= 700000 && (data.photoData == '' || data.photoData.matches('^data:image/(jpeg|jpg|png|webp);base64,.*')))) &&
              (!('updatedByEmail' in data) || (data.updatedByEmail is string && data.updatedByEmail.size() <= 120));
     }
 
@@ -744,7 +746,8 @@ service cloud.firestore {
                          incoming().keys().hasOnly([
                            'userId', 'articleCode', 'namaBarang', 'categoryCode', 'categoryName',
                            'colorCode', 'colorName', 'hargaDefault', 'hargaModal', 'sizes',
-                           'archived', 'needsReview', 'source', 'updatedByEmail', 'createdAt', 'updatedAt'
+                           'archived', 'needsReview', 'source', 'photoUrl', 'photoData',
+                           'updatedByEmail', 'createdAt', 'updatedAt'
                          ]) &&
                          isValidTimestamp(incoming().createdAt) &&
                          isValidTimestamp(incoming().updatedAt) &&
@@ -763,7 +766,8 @@ service cloud.firestore {
                          incoming().diff(existing()).affectedKeys().hasOnly([
                            'articleCode', 'namaBarang', 'categoryCode', 'categoryName',
                            'colorCode', 'colorName', 'hargaDefault', 'hargaModal', 'sizes',
-                           'archived', 'needsReview', 'source', 'updatedByEmail', 'updatedAt'
+                           'archived', 'needsReview', 'source', 'photoUrl', 'photoData',
+                           'updatedByEmail', 'updatedAt'
                          ]);
 
         allow delete: if isValidId(articleId) && isOwner(userId);

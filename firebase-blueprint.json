@@ -208,6 +208,39 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["userId", "label", "firstPct", "secondPct", "active", "sortOrder", "createdAt", "updatedAt"]
+    },
+    "ArticleMaster": {
+      "title": "ArticleMaster",
+      "description": "Master database artikel/SKU lengkap dengan harga default, varian ukuran, dan foto produk opsional.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "UID pemilik workspace (Owner)." },
+        "articleCode": { "type": "string", "description": "Kode artikel utama (tanpa ukuran/warna mentah)." },
+        "namaBarang": { "type": "string", "description": "Nama tampilan barang." },
+        "categoryCode": { "type": "string", "description": "Kode kategori 2 karakter (mis. 1B, 1J, 2A)." },
+        "categoryName": { "type": "string", "description": "Nama kategori produk." },
+        "colorCode": { "type": "string", "description": "Kode warna 3 huruf (mis. WHT, BLK)." },
+        "colorName": { "type": "string", "description": "Nama warna." },
+        "hargaDefault": { "type": "integer", "description": "Harga jual default dalam Rupiah." },
+        "hargaModal": { "type": "integer", "description": "Harga modal khusus Owner (opsional)." },
+        "sizes": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Daftar varian ukuran tersedia (S..5XL)."
+        },
+        "archived": { "type": "boolean" },
+        "needsReview": { "type": "boolean" },
+        "source": {
+          "type": "string",
+          "enum": ["MANUAL", "IMPORT", "AUTO_SKU", "inventory_scan_auto"]
+        },
+        "photoUrl": { "type": "string", "description": "URL eksternal foto produk (http/https, maks 2048 karakter, opsional)." },
+        "photoData": { "type": "string", "description": "Data URL base64 foto hasil kompresi client (jpeg/png/webp, maks lebar 800px, maks 700KB, opsional)." },
+        "updatedByEmail": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "articleCode", "namaBarang", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -234,6 +267,10 @@
     "/users/{userId}/discount_schemes/{schemeId}": {
       "schema": { "$ref": "DiscountScheme" },
       "description": "Skema promo diskon aktif/nonaktif yang dikonfigurasi Owner atau Supervisor (SPV)."
+    },
+    "/users/{userId}/articles/{articleId}": {
+      "schema": { "$ref": "ArticleMaster" },
+      "description": "Master SKU / Database Artikel termasuk foto produk opsional (photoUrl / photoData)."
     },
     "/spg_invites/{inviteId}": {
       "schema": { "$ref": "SpgInvite" },

@@ -38,6 +38,8 @@ import {
   removePendingSpgArticleByCode,
 } from "../services/spgArticleQueue";
 import { BarcodeScannerBar } from "../components/BarcodeScannerBar";
+import { ArticlePhotoThumb } from "../components/ArticlePhotoThumb";
+import { resolveArticlePhoto } from "../utils/articlePhoto";
 import {
   computeInventorySizeMatrix,
   downloadInventoryCsv,
@@ -114,6 +116,31 @@ export function InventoryPage({
   const [qePrice, setQePrice] = useState("0");
   const [qeSaving, setQeSaving] = useState(false);
   const [autoOpenOpname, setAutoOpenOpname] = useState(true);
+  const [photoPreview, setPhotoPreview] = useState<{ src: string; title: string; subtitle: string } | null>(null);
+
+  const findPhotoForRow = useMemo(() => {
+    const byArtColor = new Map<string, string>();
+    const byArt = new Map<string, string>();
+    for (const a of articles) {
+      const src = resolveArticlePhoto(a);
+      if (!src) continue;
+      const artKey = a.articleCode.trim().toUpperCase();
+      const colKey = a.colorCode.trim().toUpperCase();
+      if (colKey) byArtColor.set(`${artKey}|${colKey}`, src);
+      if (!byArt.has(artKey)) byArt.set(artKey, src);
+    }
+    return (articleCode: string, colorCode = "") => {
+      const artKey = articleCode.trim().toUpperCase();
+      const colKey = colorCode.trim().toUpperCase();
+      return (colKey ? byArtColor.get(`${artKey}|${colKey}`) : undefined) || byArt.get(artKey) || "";
+    };
+  }, [articles]);
+
+  const opMatchedPhotoSrc = useMemo(() => {
+    if (!opSku.trim()) return "";
+    const resolved = resolveSkuScan(opSku, articles);
+    return resolveArticlePhoto(resolved.matchedArticle) || findPhotoForRow(resolved.resolvedArticleCode, resolved.resolvedColorCode);
+  }, [opSku, articles, findPhotoForRow]);
 
   const matrix = useMemo(
     () =>
@@ -605,7 +632,28 @@ export function InventoryPage({
                 : undefined,
           }}
         >
-          <div className="row-gap" style={{ gap: 6, flexWrap: "wrap", minWidth: 0 }}>
+          <div className="row-gap" style={{ gap: 8, flexWrap: "wrap", minWidth: 0, alignItems: "center" }}>
+            {(() => {
+              const resolvedDbg = resolveSkuScan(scanMappingDebug.rawBarcode, articles);
+              const dbgPhoto =
+                resolveArticlePhoto(resolvedDbg.matchedArticle) ||
+                findPhotoForRow(scanMappingDebug.resolvedSku, resolvedDbg.resolvedColorCode);
+              if (!dbgPhoto) return null;
+              return (
+                <ArticlePhotoThumb
+                  src={dbgPhoto}
+                  alt={scanMappingDebug.resolvedSku || scanMappingDebug.rawBarcode}
+                  size={34}
+                  onClick={() =>
+                    setPhotoPreview({
+                      src: dbgPhoto,
+                      title: scanMappingDebug.resolvedSku || scanMappingDebug.rawBarcode,
+                      subtitle: resolvedDbg.resolvedCategoryName || "Foto dari Master SKU",
+                    })
+                  }
+                />
+              );
+            })()}
             <span
               className={`badge ${
                 scanMappingDebug.matchSource === "UNMAPPED_NUMERIC"
@@ -862,6 +910,7 @@ export function InventoryPage({
               <tbody>
                 {filteredRows.map((row) => {
                   const extraQty = row.qty3XL + row.qty4XL + row.qty5XL;
+                  const rowPhoto = findPhotoForRow(row.articleCode, row.colorCode);
                   return (
                     <tr key={row.rowKey}>
                       {tab === "STORE" && (
@@ -871,9 +920,28 @@ export function InventoryPage({
                         </td>
                       )}
                       <td>
-                        <strong>{row.articleCode}</strong>
-                        <div className="faint" style={{ fontSize: 11 }}>
-                          {row.namaBarang} · {row.categoryName}
+                        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                          <ArticlePhotoThumb
+                            src={rowPhoto}
+                            alt={row.articleCode}
+                            size={34}
+                            onClick={
+                              rowPhoto
+                                ? () =>
+                                    setPhotoPreview({
+                                      src: rowPhoto,
+                                      title: `${row.articleCode} · ${row.colorName}`,
+                                      subtitle: `${row.namaBarang} · ${row.categoryName}`,
+                                    })
+                                : undefined
+                            }
+                          />
+                          <div style={{ minWidth: 0 }}>
+                            <strong>{row.articleCode}</strong>
+                            <div className="faint" style={{ fontSize: 11 }}>
+                              {row.namaBarang} · {row.categoryName}
+                            </div>
+                          </div>
                         </div>
                       </td>
                       <td className="c">{row.colorName}</td>
@@ -995,6 +1063,26 @@ export function InventoryPage({
             </div>
             <form onSubmit={handleSaveOpname}>
               <div className="modal-body">
+                {opMatchedPhotoSrc && (
+                  <div className="card-tint" style={{ display: "flex", alignItems: "center", gap: 10, padding: "8px 10px" }}>
+                    <ArticlePhotoThumb
+                      src={opMatchedPhotoSrc}
+                      alt={opSku || "Foto artikel"}
+                      size={44}
+                      onClick={() =>
+                        setPhotoPreview({
+                          src: opMatchedPhotoSrc,
+                          title: opSku,
+                          subtitle: "Foto produk dari Master SKU",
+                        })
+                      }
+                    />
+                    <div style={{ minWidth: 0 }}>
+                      <strong style={{ fontSize: 12.5 }}>{opSku}</strong>
+                      <div className="faint" style={{ fontSize: 11 }}>Klik thumbnail untuk memperbesar foto.</div>
+                    </div>
+                  </div>
+                )}
                 <div className="grid-2">
                   <div className="field-group">
                     <label className="field-label">Lokasi</label>
@@ -1136,6 +1224,16 @@ export function InventoryPage({
             </div>
             <form onSubmit={handleSaveQuickEdit}>
               <div className="modal-body">
+                {resolveArticlePhoto(autoAddedNotice.article) && (
+                  <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                    <ArticlePhotoThumb
+                      src={resolveArticlePhoto(autoAddedNotice.article)}
+                      alt={autoAddedNotice.article.articleCode}
+                      size={48}
+                    />
+                    <span className="muted" style={{ fontSize: 12 }}>Foto produk tersedia di Master SKU.</span>
+                  </div>
+                )}
                 <div className="field-group">
                   <label className="field-label">Nama Barang</label>
                   <input
@@ -1202,6 +1300,41 @@ export function InventoryPage({
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {photoPreview && (
+        <div
+          className="modal-backdrop"
+          onClick={() => setPhotoPreview(null)}
+          role="dialog"
+          aria-modal="true"
+          aria-label={photoPreview.title}
+        >
+          <div className="modal-card" style={{ maxWidth: 420 }} onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <strong style={{ fontFamily: "monospace" }}>{photoPreview.title}</strong>
+              <button
+                type="button"
+                className="btn-icon"
+                onClick={() => setPhotoPreview(null)}
+                aria-label="Tutup preview foto"
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <div className="modal-body" style={{ alignItems: "center", textAlign: "center" }}>
+              <div className="article-photo-preview-frame">
+                <img src={photoPreview.src} alt={photoPreview.title} />
+              </div>
+              <div className="muted" style={{ fontSize: 12.5 }}>{photoPreview.subtitle}</div>
+            </div>
+            <div className="modal-footer">
+              <button type="button" className="btn btn-primary" onClick={() => setPhotoPreview(null)}>
+                Tutup
+              </button>
+            </div>
           </div>
         </div>
       )}

@@ -18,6 +18,7 @@ import {
   normalizeSizeList,
   parseSkuCode,
 } from "../utils/skuParser";
+import { sanitizeArticlePhotoData, sanitizeArticlePhotoUrl } from "../utils/articlePhoto";
 
 export type ArticleSyncMode = "FIRESTORE" | "CACHE" | "LOCAL_FALLBACK";
 
@@ -35,6 +36,8 @@ export interface ArticleDraftInput {
   archived?: boolean;
   needsReview?: boolean;
   source?: ArticleSource;
+  photoUrl?: string;
+  photoData?: string;
   barcode?: string;
   ean?: string;
   barcodes?: string[];
@@ -74,6 +77,51 @@ function saveLocalBarcodeEntry(ownerUid: string, articleId: string, rawBarcode?:
     localStorage.setItem(barcodeMapKey(ownerUid), JSON.stringify(map));
   } catch {
     // Ignore storage quota errors
+  }
+}
+
+interface LocalPhotoEntry {
+  photoUrl?: string;
+  photoData?: string;
+}
+
+function photoMapKey(ownerUid: string): string {
+  return `iebe_article_photos_${ownerUid || "default"}`;
+}
+
+function loadLocalPhotoMap(ownerUid: string): Record<string, LocalPhotoEntry> {
+  try {
+    const raw = localStorage.getItem(photoMapKey(ownerUid));
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" ? (parsed as Record<string, LocalPhotoEntry>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveLocalPhotoEntry(
+  ownerUid: string,
+  articleId: string,
+  photoUrl?: string,
+  photoData?: string
+): void {
+  if (photoUrl === undefined && photoData === undefined) return;
+  const map = loadLocalPhotoMap(ownerUid);
+  const cleanUrl = photoUrl !== undefined ? sanitizeArticlePhotoUrl(photoUrl) : map[articleId]?.photoUrl ?? "";
+  const cleanData = photoData !== undefined ? sanitizeArticlePhotoData(photoData) : map[articleId]?.photoData ?? "";
+  if (cleanUrl || cleanData) {
+    map[articleId] = {
+      ...(cleanUrl ? { photoUrl: cleanUrl } : {}),
+      ...(cleanData ? { photoData: cleanData } : {}),
+    };
+  } else {
+    delete map[articleId];
+  }
+  try {
+    localStorage.setItem(photoMapKey(ownerUid), JSON.stringify(map));
+  } catch {
+    // Ignore storage quota errors (large base64 photos may exceed localStorage quota)
   }
 }
 
@@ -127,7 +175,12 @@ export function saveCachedArticles(ownerUid: string, list: ArticleMaster[]): voi
   }
 }
 
-function mapArticle(id: string, d: DocumentData, localBarcodes: Record<string, string> = {}): ArticleMaster {
+function mapArticle(
+  id: string,
+  d: DocumentData,
+  localBarcodes: Record<string, string> = {},
+  localPhotos: Record<string, LocalPhotoEntry> = {}
+): ArticleMaster {
   const artCode = String(d.articleCode || "").trim().toUpperCase();
   const parsed = parseSkuCode(artCode);
   const catCode = String(d.categoryCode || parsed.categoryCode || "").trim().toUpperCase();
@@ -151,6 +204,18 @@ function mapArticle(id: string, d: DocumentData, localBarcodes: Record<string, s
     ? d.barcodes.map((b: unknown) => String(b || "").trim().toUpperCase()).filter(Boolean)
     : undefined;
 
+  const hasCloudPhotoUrl = Object.prototype.hasOwnProperty.call(d, "photoUrl");
+  const hasCloudPhotoData = Object.prototype.hasOwnProperty.call(d, "photoData");
+  const cloudPhotoUrl = hasCloudPhotoUrl ? sanitizeArticlePhotoUrl(d.photoUrl) : "";
+  const cloudPhotoData = hasCloudPhotoData ? sanitizeArticlePhotoData(d.photoData) : "";
+  const localPhoto = localPhotos[id];
+  const resolvedPhotoUrl = hasCloudPhotoUrl
+    ? cloudPhotoUrl || undefined
+    : sanitizeArticlePhotoUrl(localPhoto?.photoUrl) || undefined;
+  const resolvedPhotoData = hasCloudPhotoData
+    ? cloudPhotoData || undefined
+    : sanitizeArticlePhotoData(localPhoto?.photoData) || undefined;
+
   return {
     id,
     userId: String(d.userId || ""),
@@ -169,6 +234,8 @@ function mapArticle(id: string, d: DocumentData, localBarcodes: Record<string, s
     archived: Boolean(d.archived),
     needsReview: Boolean(d.needsReview),
     source,
+    photoUrl: resolvedPhotoUrl,
+    photoData: resolvedPhotoData,
     barcode: cloudBarcode || localBarcode || undefined,
     ean: cloudEan || undefined,
     barcodes,
@@ -192,8 +259,9 @@ export function subscribeArticles(
     { includeMetadataChanges: true },
     (snap) => {
       const localBarcodes = loadLocalBarcodeMap(ownerUid);
+      const localPhotos = loadLocalPhotoMap(ownerUid);
       const list = snap.docs
-        .map((d) => mapArticle(d.id, d.data(), localBarcodes))
+        .map((d) => mapArticle(d.id, d.data(), localBarcodes, localPhotos))
         .sort(
           (a, b) =>
             Number(a.archived) - Number(b.archived) ||
@@ -259,6 +327,26 @@ function buildArticleFields(
     payload.needsReview = Boolean(draft.needsReview);
   }
 
+  let normalizedPhotoUrl: string | undefined;
+  if (draft.photoUrl !== undefined) {
+    const rawUrl = draft.photoUrl.trim();
+    if (rawUrl && !sanitizeArticlePhotoUrl(rawUrl)) {
+      throw new Error("URL foto harus diawali https:// atau http:// dan maksimal 2048 karakter.");
+    }
+    normalizedPhotoUrl = rawUrl ? sanitizeArticlePhotoUrl(rawUrl) : "";
+    payload.photoUrl = normalizedPhotoUrl;
+  }
+
+  let normalizedPhotoData: string | undefined;
+  if (draft.photoData !== undefined) {
+    const rawData = draft.photoData.trim();
+    if (rawData && !sanitizeArticlePhotoData(rawData)) {
+      throw new Error("Data foto tidak valid atau terlalu besar setelah kompresi.");
+    }
+    normalizedPhotoData = rawData ? sanitizeArticlePhotoData(rawData) : "";
+    payload.photoData = normalizedPhotoData;
+  }
+
   if (actorEmail) payload.updatedByEmail = actorEmail;
   if (isOwner && draft.hargaModal !== undefined && Number.isFinite(draft.hargaModal)) {
     payload.hargaModal = Math.max(0, Math.min(100_000_000_000, Math.round(draft.hargaModal)));
@@ -280,6 +368,8 @@ function buildArticleFields(
     archived: Boolean(draft.archived),
     needsReview: Boolean(draft.needsReview),
     source,
+    photoUrl: normalizedPhotoUrl,
+    photoData: normalizedPhotoData,
     payload,
   };
 }
@@ -312,6 +402,8 @@ export async function saveArticle(
     archived: built.archived,
     needsReview: built.needsReview,
     source: built.source,
+    photoUrl: built.photoUrl || undefined,
+    photoData: built.photoData || undefined,
     updatedByEmail: actorEmail || undefined,
     createdAtMs: nowMs,
     updatedAtMs: nowMs,
@@ -344,15 +436,27 @@ export async function saveArticle(
 
   const saveLocalCache = (mode: ArticleSyncMode, errMsg?: string) => {
     saveLocalBarcodeEntry(ownerUid, targetId, draft.barcode);
+    saveLocalPhotoEntry(ownerUid, targetId, built.photoUrl, built.photoData);
     const localBarcodes = loadLocalBarcodeMap(ownerUid);
+    const localPhotos = loadLocalPhotoMap(ownerUid);
     const cached = loadCachedArticles(ownerUid);
     const existing = cached.find((a) => a.id === targetId);
     const mergedBarcode =
       draft.barcode !== undefined
         ? draft.barcode.trim().toUpperCase() || undefined
         : localBarcodes[targetId] || existing?.barcode;
+    const mergedPhotoUrl =
+      built.photoUrl !== undefined
+        ? built.photoUrl || undefined
+        : localPhotos[targetId]?.photoUrl || existing?.photoUrl;
+    const mergedPhotoData =
+      built.photoData !== undefined
+        ? built.photoData || undefined
+        : localPhotos[targetId]?.photoData || existing?.photoData;
     const merged: ArticleMaster = {
       ...localRecord,
+      photoUrl: mergedPhotoUrl,
+      photoData: mergedPhotoData,
       barcode: mergedBarcode,
       ean: draft.ean?.trim().toUpperCase() || existing?.ean,
       barcodes: draft.barcodes ?? existing?.barcodes,
@@ -368,18 +472,29 @@ export async function saveArticle(
     await writeToCloud(built.payload, Boolean(draft.existingId));
     return saveLocalCache("FIRESTORE");
   } catch (primaryErr) {
-    // Compatibility fallback if live Firestore rules don't yet include needsReview or inventory_scan_auto
+    // Compatibility fallback if live Firestore rules don't yet include newer fields
     const hasNewFields =
-      "needsReview" in built.payload || built.payload.source === "inventory_scan_auto";
+      "needsReview" in built.payload ||
+      "photoUrl" in built.payload ||
+      "photoData" in built.payload ||
+      built.payload.source === "inventory_scan_auto";
     if (hasNewFields) {
       try {
         const legacyPayload: Record<string, unknown> = { ...built.payload };
+        const strippedPhoto = "photoUrl" in legacyPayload || "photoData" in legacyPayload;
         delete legacyPayload.needsReview;
+        delete legacyPayload.photoUrl;
+        delete legacyPayload.photoData;
         if (legacyPayload.source === "inventory_scan_auto") {
           legacyPayload.source = "AUTO_SKU";
         }
         await writeToCloud(legacyPayload, Boolean(draft.existingId));
-        return saveLocalCache("FIRESTORE");
+        return saveLocalCache(
+          "FIRESTORE",
+          strippedPhoto
+            ? "Data artikel tersimpan di Firestore, foto disimpan lokal (perlu deploy Firestore Rules terbaru)."
+            : undefined
+        );
       } catch (legacyErr) {
         const msg =
           legacyErr instanceof Error
@@ -451,6 +566,8 @@ export async function saveArticlesBulk(
       sizes: built.sizes,
       archived: match ? match.archived : false,
       source: "IMPORT",
+      photoUrl: built.photoUrl !== undefined ? built.photoUrl || undefined : match?.photoUrl,
+      photoData: built.photoData !== undefined ? built.photoData || undefined : match?.photoData,
       updatedByEmail: actorEmail || undefined,
       createdAtMs: match?.createdAtMs || nowMs,
       updatedAtMs: nowMs,

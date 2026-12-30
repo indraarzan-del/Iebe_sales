@@ -17,6 +17,8 @@ import {
 } from "../types/models";
 import { formatNumber, formatRupiah, parseLongInput } from "../utils/formatters";
 import { parseSkuCode, resolveSkuScan, type SkuMatchSource } from "../utils/skuParser";
+import { resolveArticlePhoto } from "../utils/articlePhoto";
+import { ArticlePhotoThumb } from "./ArticlePhotoThumb";
 import { BarcodeScannerBar } from "./BarcodeScannerBar";
 
 interface QuickScanSalesPanelProps {
@@ -78,6 +80,7 @@ export function QuickScanSalesPanel({
     [rawBarcode, rawSku, articles]
   );
   const matchedArticle = resolvedScan.matchedArticle;
+  const matchedPhotoSrc = useMemo(() => resolveArticlePhoto(matchedArticle), [matchedArticle]);
   const parsedSku = useMemo(() => parseSkuCode(rawBarcode || rawSku), [rawBarcode, rawSku]);
   const isUnmappedNumeric = Boolean(rawBarcode && resolvedScan.isUnmappedNumeric && !articleCode);
 
@@ -329,13 +332,30 @@ export function QuickScanSalesPanel({
           <div
             style={{
               display: "flex",
-              flexDirection: "column",
-              gap: 3,
+              alignItems: "center",
+              gap: 8,
               minWidth: 0,
               flex: 1,
               overflow: "hidden",
             }}
           >
+            {matchedPhotoSrc && (
+              <ArticlePhotoThumb
+                src={matchedPhotoSrc}
+                alt={articleCode || rawSku || "Produk"}
+                size={36}
+              />
+            )}
+            <div
+              style={{
+                display: "flex",
+                flexDirection: "column",
+                gap: 3,
+                minWidth: 0,
+                flex: 1,
+                overflow: "hidden",
+              }}
+            >
             <div
               style={{
                 display: "flex",
@@ -384,6 +404,7 @@ export function QuickScanSalesPanel({
               title={`Raw: ${rawBarcode || rawSku} -> SKU: ${articleCode || "Belum terpetakan"}`}
             >
               Raw: {rawBarcode || rawSku} {"->"} SKU: {articleCode || "Belum terpetakan"}
+            </div>
             </div>
           </div>
         ) : (

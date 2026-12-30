@@ -228,6 +228,8 @@ export interface ArticleMaster {
   archived: boolean;
   needsReview?: boolean;
   source: ArticleSource;
+  photoUrl?: string;
+  photoData?: string;
   /** Optional local/imported barcode or EAN mapping (not required in Firestore rules). */
   barcode?: string;
   ean?: string;

@@ -1,5 +1,6 @@
 import type { ArticleMaster, GarmentSize, StockMovementItemDraft } from "../types/models";
 import { GARMENT_SIZES, normalizeGarmentSize } from "../types/models";
+import { resolveArticlePhoto } from "./articlePhoto";
 import { parseLongInput } from "./formatters";
 
 export const SKU_CATEGORY_MAP: Record<string, string> = {
@@ -507,6 +508,7 @@ export interface SuratJalanMatrixRow {
   harga: number;
   subtotal: number;
   keteranganNote: string;
+  photoSrc?: string;
 }
 
 export function aggregateSuratJalanRows(
@@ -564,8 +566,12 @@ export function aggregateSuratJalanRows(
         harga,
         subtotal: 0,
         keteranganNote: item.itemNote?.trim() || "",
+        photoSrc: resolveArticlePhoto(matched) || undefined,
       };
       rowMap.set(key, row);
+    } else if (!row.photoSrc && matched) {
+      const candidate = resolveArticlePhoto(matched);
+      if (candidate) row.photoSrc = candidate;
     }
 
     if (size === "S") row.qtyS += qty;

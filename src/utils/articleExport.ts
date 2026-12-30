@@ -17,6 +17,7 @@ export const ARTICLE_CSV_HEADERS = [
   "sizes",
   "archived",
   "source",
+  "photoUrl",
 ] as const;
 
 export function buildArticlesCsv(articles: ArticleMaster[], includeHargaModal: boolean): string {
@@ -50,6 +51,8 @@ export function buildArticlesCsv(articles: ArticleMaster[], includeHargaModal: b
           return a.archived ? "true" : "false";
         case "source":
           return sanitizeCsvCell(a.source);
+        case "photoUrl":
+          return sanitizeCsvCell(a.photoUrl || "");
       }
     });
     lines.push(row.join(","));
@@ -76,6 +79,8 @@ export function downloadArticlesJson(articles: ArticleMaster[], includeHargaModa
     sizes: a.sizes,
     archived: a.archived,
     source: a.source,
+    ...(a.photoUrl ? { photoUrl: a.photoUrl } : {}),
+    ...(a.photoData ? { photoData: a.photoData } : {}),
     updatedAtMs: a.updatedAtMs,
   }));
   const stamp = new Date().toISOString().slice(0, 10);
@@ -100,6 +105,7 @@ export async function downloadArticlesExcel(articles: ArticleMaster[], includeHa
       sizes: a.sizes.join("|"),
       archived: a.archived,
       source: a.source,
+      photoUrl: a.photoUrl || "",
     };
     if (includeHargaModal) {
       base.hargaModal = a.hargaModal !== undefined ? Math.round(a.hargaModal) : "";
@@ -166,6 +172,9 @@ function mapRawObjectToDraft(raw: Record<string, unknown>, isOwner: boolean): {
   const sizesRaw = pick("sizes", "size", "ukuran");
   const sizes = normalizeSizeList(sizesRaw);
 
+  const rawPhotoUrl = pick("photoUrl", "fotoUrl", "foto", "imageUrl", "gambar");
+  const rawPhotoData = pick("photoData", "imageData");
+
   const errors: string[] = [];
   if (!articleCode) errors.push("Kode artikel kosong");
   if (!namaBarang) errors.push("Nama barang kosong");
@@ -180,6 +189,8 @@ function mapRawObjectToDraft(raw: Record<string, unknown>, isOwner: boolean): {
       colorName,
       hargaDefault,
       ...(isOwner && hargaModal !== undefined ? { hargaModal } : {}),
+      ...(rawPhotoUrl ? { photoUrl: rawPhotoUrl } : {}),
+      ...(rawPhotoData ? { photoData: rawPhotoData } : {}),
       sizes,
       source: "IMPORT",
     },
