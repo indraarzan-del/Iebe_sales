@@ -373,10 +373,18 @@ private fun PendingShipmentItemCard(
                         text = buildString {
                             append("Dari: $senderName")
                             append(" · Tgl ${formatDateDisplay(movement.dateKey)}")
-                            if (movement.productCategory.isNotBlank()) {
+                            if (movement.sku.isNotBlank()) {
+                                append(" · SKU: ${movement.sku}")
+                            }
+                            if (movement.resolvedSizeLabel.isNotBlank()) {
+                                append(" · Size: ${movement.resolvedSizeLabel}")
+                            }
+                            if (!readOnly && movement.productCategory.isNotBlank()) {
                                 append(" · ${movement.resolvedCategory.label}")
                             }
-                            append(" · ${movement.resolvedBucket.shortLabel}")
+                            if (!readOnly && movement.stockBucket.isNotBlank()) {
+                                append(" · ${movement.resolvedBucket.shortLabel}")
+                            }
                         },
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant

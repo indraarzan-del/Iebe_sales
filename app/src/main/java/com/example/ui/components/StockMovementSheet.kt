@@ -4,6 +4,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -24,7 +25,9 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AddCircleOutline
+import androidx.compose.material.icons.rounded.ArrowDropDown
 import androidx.compose.material.icons.rounded.CalendarToday
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
@@ -40,6 +43,8 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -68,12 +73,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.material3.SelectableDates
 import com.example.data.DailySaleEntry
+import com.example.data.GarmentSize
 import com.example.data.MovementStatus
 import com.example.data.MovementType
 import com.example.data.SPG_LOCKED_YEAR
@@ -92,6 +99,7 @@ import com.example.data.formatNumber
 import com.example.data.formatRupiah
 import com.example.data.formatSjWithNote
 import com.example.data.generateNextSjNumber
+import com.example.data.generateSequentialSjNumbers
 import com.example.data.monthFullName
 import com.example.data.parseDateKeyParts
 import com.example.data.parseLongInput
@@ -103,32 +111,21 @@ import java.util.Calendar
 import java.util.Date
 import java.util.TimeZone
 
-private enum class ReturnKind(
-    val label: String,
-    val type: MovementType,
-    val bucket: StockBucket,
-    val defaultCat: ProductCategory
-) {
-    BARANG_LAMA("Barang Lama", MovementType.RETURN_OLD, StockBucket.REGULAR, ProductCategory.COUNTER),
-    BARANG_BARU("Barang Baru", MovementType.RETURN_NEW, StockBucket.NEW, ProductCategory.NEW_PRODUCT),
-    SP("SP", MovementType.RETURN_OLD, StockBucket.REGULAR, ProductCategory.SP)
-}
-
 private enum class MovementGroup(val defaultLabel: String) {
     RECEIPT("Terima Gudang"),
     TRANSFER("Mutasi Antar Toko"),
     RETURN("Retur ke Gudang (HO)");
 
     fun segmentedLabel(isGudang: Boolean): String = when (this) {
-        RECEIPT -> if (isGudang) "Terima Supplier" else "Terima Gudang"
+        RECEIPT -> if (isGudang) "Terima Barang" else "Terima Gudang"
         TRANSFER -> if (isGudang) "Kirim Barang" else "Mutasi Toko"
-        RETURN -> "Retur ke HO"
+        RETURN -> if (isGudang) "Terima Retur" else "Retur ke HO"
     }
 
     fun displayLabel(isGudang: Boolean): String = when (this) {
-        RECEIPT -> if (isGudang) "Terima Gudang" else "Terima Gudang"
+        RECEIPT -> if (isGudang) "Terima Barang (Supplier)" else "Terima Gudang"
         TRANSFER -> if (isGudang) "Kirim Barang" else "Mutasi Antar Toko"
-        RETURN -> "Retur ke Gudang (HO)"
+        RETURN -> if (isGudang) "Terima Retur" else "Retur ke Gudang (HO)"
     }
 
     val types: List<MovementType>
@@ -178,6 +175,16 @@ fun StockMovementSheet(
         note: String,
         onDone: () -> Unit
     ) -> Unit = { _, _, _, _, _, _, _, _ -> },
+    onSaveStockMovementsMultiStore: ((
+        originStore: StoreOutlet,
+        destinationStores: List<StoreOutlet>,
+        type: MovementType,
+        dateKey: String,
+        items: List<StockMovementItemDraft>,
+        autoPairTransfer: Boolean,
+        extraNote: String,
+        onDone: () -> Unit
+    ) -> Unit)? = null,
     onSaveStore: (
         existingId: String?,
         channel: SalesChannel,
@@ -193,16 +200,23 @@ fun StockMovementSheet(
         onComplete: () -> Unit
     ) -> Unit = { _, _, _, _, _, _, _, _, _, _, _, _ -> },
     onDeleteMovement: (String) -> Unit,
-    onEditMovement: ((movementId: String, dateKey: String, qty: Long, unitPrice: Long, note: String, onDone: () -> Unit) -> Unit)? = null,
+    onEditMovement: ((movementId: String, dateKey: String, qty: Long, unitPrice: Long, note: String, stockBucket: StockBucket?, productCategory: ProductCategory?, onDone: () -> Unit) -> Unit)? = null,
+    onEditMovementWithSku: ((movementId: String, dateKey: String, sku: String, size: String, qty: Long, unitPrice: Long, note: String, stockBucket: StockBucket?, productCategory: ProductCategory?, onDone: () -> Unit) -> Unit)? = null,
     availableWarehouseStock: Long? = null,
     runningBalances: Map<String, Long> = emptyMap(),
     isOwner: Boolean = true,
+    canEditSavedReturns: Boolean = false,
     restrictToCurrentMonth2026: Boolean = false,
     isGudangMode: Boolean = false,
     preferNewProductSupplier: Boolean = false
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val activeStores = remember(stores) { stores.filter { it.active } }
+    val availableSkus = remember(movements) {
+        movements.mapNotNull { it.sku.trim().takeIf { s -> s.isNotEmpty() } }
+            .distinct()
+            .sorted()
+    }
     val lockedMonth = remember { parseDateKeyParts(todayDateKey()).second }
     val visibleMovements = remember(movements, restrictToCurrentMonth2026, lockedMonth) {
         if (restrictToCurrentMonth2026) {
@@ -240,8 +254,8 @@ fun StockMovementSheet(
     var selectedType by remember(initialType, isGudangMode) {
         val safeInitial = when {
             isGudangMode -> when (initialType) {
-                MovementType.IN_NEW, MovementType.IN_REGULAR -> MovementType.IN_NEW
-                MovementType.RETURN_OLD, MovementType.RETURN_NEW, MovementType.OUT_RETURN -> MovementType.RETURN_OLD
+                MovementType.IN_NEW, MovementType.IN_REGULAR -> MovementType.IN_REGULAR
+                MovementType.RETURN_OLD, MovementType.RETURN_NEW, MovementType.OUT_RETURN -> MovementType.OUT_RETURN
                 else -> MovementType.TRANSFER_OUT
             }
             initialType.isReturnType -> MovementType.OUT_RETURN
@@ -266,6 +280,20 @@ fun StockMovementSheet(
             }
         )
     }
+    var selectedDestinationIds by remember(initialStoreId, initialType, isGudangMode) {
+        mutableStateOf(
+            if (isGudangMode &&
+                initialType == MovementType.TRANSFER_OUT &&
+                initialStoreId.isNotBlank() &&
+                initialStoreId != "HO" &&
+                initialStoreId != "GUDANG_HO"
+            ) {
+                setOf(initialStoreId)
+            } else {
+                emptySet()
+            }
+        )
+    }
     var autoPairTransfer by remember { mutableStateOf(true) }
     var dateKey by remember { mutableStateOf(todayDateKey()) }
     var qtyText by remember { mutableStateOf("") }
@@ -274,29 +302,23 @@ fun StockMovementSheet(
     var deleteTarget by remember { mutableStateOf<StockMovement?>(null) }
     var editTarget by remember { mutableStateOf<StockMovement?>(null) }
 
-    var itemRows by remember { mutableStateOf(listOf(StockMovementItemDraft())) }
+    var itemRows by remember(isGudangMode) {
+        mutableStateOf(listOf(StockMovementItemDraft(includeCategoryMetadata = !isGudangMode)))
+    }
     var showPreviewModal by remember { mutableStateOf(false) }
     var showAddStoreDialog by remember { mutableStateOf(false) }
 
     // Retur ke HO state
-    var returnKind by remember { mutableStateOf(ReturnKind.BARANG_LAMA) }
-    var returnItemRows by remember {
-        mutableStateOf(listOf(StockMovementItemDraft(category = ProductCategory.COUNTER, bucket = StockBucket.REGULAR)))
+    var returnItemRows by remember(isGudangMode) {
+        mutableStateOf(listOf(StockMovementItemDraft(includeCategoryMetadata = !isGudangMode)))
     }
     var showReturnPreviewModal by remember { mutableStateOf(false) }
 
-    // Terima dari Supplier / Terima Baru state
+    // Terima Barang dari Supplier state
     var supplierName by remember { mutableStateOf("") }
     var supplierDocRef by remember { mutableStateOf("") }
-    var supplierItemRows by remember(preferNewProductSupplier) {
-        mutableStateOf(
-            listOf(
-                StockMovementItemDraft(
-                    category = if (preferNewProductSupplier) ProductCategory.NEW_PRODUCT else ProductCategory.SP,
-                    bucket = if (preferNewProductSupplier) StockBucket.NEW else StockBucket.REGULAR
-                )
-            )
-        )
+    var supplierItemRows by remember(isGudangMode, preferNewProductSupplier) {
+        mutableStateOf(listOf(StockMovementItemDraft(includeCategoryMetadata = !isGudangMode)))
     }
     var showSupplierPreviewModal by remember { mutableStateOf(false) }
 
@@ -307,8 +329,8 @@ fun StockMovementSheet(
 
     val effectiveType = when {
         isGudangPengiriman -> MovementType.TRANSFER_OUT
-        isGudangRetur -> returnKind.type
-        isGudangSupplier -> MovementType.IN_NEW
+        isGudangRetur -> MovementType.OUT_RETURN
+        isGudangSupplier -> MovementType.IN_REGULAR
         else -> selectedType
     }
     val gudangHoStore = remember(activeStores) {
@@ -326,11 +348,17 @@ fun StockMovementSheet(
         if (nonHo.isNotEmpty()) nonHo else activeStores
     }
     androidx.compose.runtime.LaunchedEffect(destinationStores, isGudangPengiriman, isGudangRetur) {
-        if (isGudangPengiriman &&
-            destinationStores.isNotEmpty() &&
-            (counterpartStoreId.isBlank() || destinationStores.none { it.id == counterpartStoreId })
-        ) {
-            counterpartStoreId = destinationStores.first().id
+        if (isGudangPengiriman && destinationStores.isNotEmpty()) {
+            val validIds = destinationStores.map { it.id }.toSet()
+            val cleaned = selectedDestinationIds.intersect(validIds)
+            if (cleaned.isEmpty()) {
+                val defaultId = counterpartStoreId.takeIf { it in validIds } ?: destinationStores.first().id
+                selectedDestinationIds = setOf(defaultId)
+                counterpartStoreId = defaultId
+            } else if (cleaned != selectedDestinationIds) {
+                selectedDestinationIds = cleaned
+                counterpartStoreId = cleaned.first()
+            }
         }
         if (isGudangRetur &&
             destinationStores.isNotEmpty() &&
@@ -340,6 +368,9 @@ fun StockMovementSheet(
         }
     }
 
+    val selectedDestinationStores = remember(destinationStores, selectedDestinationIds) {
+        destinationStores.filter { it.id in selectedDestinationIds }
+    }
     val selectedStore = activeStores.firstOrNull { it.id == selectedStoreId }
     val isTransfer = effectiveType == MovementType.TRANSFER_OUT || effectiveType == MovementType.TRANSFER_IN
     val counterpartOptions = remember(activeStores, selectedStoreId) {
@@ -354,7 +385,8 @@ fun StockMovementSheet(
             counterpartStoreId = counterpartOptions.first().id
         }
     }
-    val selectedCounterpart = destinationStores.firstOrNull { it.id == counterpartStoreId }
+    val selectedCounterpart = selectedDestinationStores.firstOrNull()
+        ?: destinationStores.firstOrNull { it.id == counterpartStoreId }
         ?: counterpartOptions.firstOrNull { it.id == counterpartStoreId }
     val activeBucket = effectiveType.fixedBucket ?: transferBucket
     val qtyValue = parseLongInput(qtyText, 10_000_000L)
@@ -367,34 +399,68 @@ fun StockMovementSheet(
             isSupplierReceipt = isGudangSupplier
         )
     }
+    val dispatchSjNumbers = remember(effectiveType, dateKey, movements, isGudangPengiriman, selectedDestinationStores.size) {
+        if (isGudangPengiriman && selectedDestinationStores.size > 1) {
+            generateSequentialSjNumbers(
+                type = effectiveType,
+                dateKey = dateKey,
+                existingMovements = movements,
+                count = selectedDestinationStores.size,
+                isGudangPengiriman = true
+            )
+        } else {
+            listOf(nextSjNumber)
+        }
+    }
     val saveTransferBatch: () -> Unit = {
         val effectiveOrigin = if (isGudangPengiriman) gudangHoStore else selectedStore
-        val validItems = itemRows.filter { it.qty > 0L }
-        if (effectiveOrigin != null && selectedCounterpart != null && validItems.isNotEmpty()) {
-            val combinedNote = formatSjWithNote(nextSjNumber, noteText)
-            onSaveStockMovementsBatch(
-                effectiveOrigin,
-                effectiveType,
-                dateKey,
-                validItems,
-                selectedCounterpart,
-                autoPairTransfer,
-                combinedNote
-            ) {
-                showPreviewModal = false
-                noteText = ""
-                itemRows = listOf(StockMovementItemDraft())
-                onDismiss()
+        val validItems = itemRows.filter {
+            it.qty > 0L && (!isGudangPengiriman || (it.cleanSku.isNotBlank() && it.cleanSize.isNotBlank()))
+        }
+        if (effectiveOrigin != null && validItems.isNotEmpty()) {
+            if (isGudangPengiriman && selectedDestinationStores.isNotEmpty() && onSaveStockMovementsMultiStore != null) {
+                onSaveStockMovementsMultiStore(
+                    effectiveOrigin,
+                    selectedDestinationStores,
+                    effectiveType,
+                    dateKey,
+                    validItems,
+                    autoPairTransfer,
+                    noteText.trim()
+                ) {
+                    showPreviewModal = false
+                    noteText = ""
+                    itemRows = listOf(StockMovementItemDraft(includeCategoryMetadata = !isGudangMode))
+                    onDismiss()
+                }
+            } else if (selectedCounterpart != null) {
+                val combinedNote = formatSjWithNote(nextSjNumber, noteText)
+                onSaveStockMovementsBatch(
+                    effectiveOrigin,
+                    effectiveType,
+                    dateKey,
+                    validItems,
+                    selectedCounterpart,
+                    autoPairTransfer,
+                    combinedNote
+                ) {
+                    showPreviewModal = false
+                    noteText = ""
+                    itemRows = listOf(StockMovementItemDraft(includeCategoryMetadata = !isGudangMode))
+                    onDismiss()
+                }
             }
         }
     }
     val saveReturnBatch: () -> Unit = {
-        val validItems = returnItemRows.filter { it.qty > 0L }
+        val validItems = returnItemRows.filter {
+            it.qty > 0L && it.cleanSku.isNotBlank() && it.cleanSize.isNotBlank()
+        }
         if (selectedStore != null && validItems.isNotEmpty()) {
             val combinedNote = formatSjWithNote(nextSjNumber, noteText)
             onSaveStockMovementsBatch(
                 selectedStore,
-                returnKind.type,
+                MovementType.OUT_RETURN,
                 dateKey,
                 validItems,
                 gudangHoStore,
@@ -403,18 +469,15 @@ fun StockMovementSheet(
             ) {
                 showReturnPreviewModal = false
                 noteText = ""
-                returnItemRows = listOf(
-                    StockMovementItemDraft(
-                        category = returnKind.defaultCat,
-                        bucket = returnKind.bucket
-                    )
-                )
+                returnItemRows = listOf(StockMovementItemDraft(includeCategoryMetadata = !isGudangMode))
                 onDismiss()
             }
         }
     }
     val saveSupplierBatch: () -> Unit = {
-        val validItems = supplierItemRows.filter { it.qty > 0L }
+        val validItems = supplierItemRows.filter {
+            it.qty > 0L && it.cleanSku.isNotBlank() && it.cleanSize.isNotBlank()
+        }
         if (supplierName.isNotBlank() && validItems.isNotEmpty()) {
             val manualSj = supplierDocRef.trim().ifBlank { nextSjNumber }
             val extraParts = buildList {
@@ -434,7 +497,7 @@ fun StockMovementSheet(
             )
             onSaveStockMovementsBatch(
                 gudangHoStore,
-                MovementType.IN_NEW,
+                MovementType.IN_REGULAR,
                 dateKey,
                 validItems,
                 supplierCounterpart,
@@ -445,9 +508,7 @@ fun StockMovementSheet(
                 supplierName = ""
                 supplierDocRef = ""
                 noteText = ""
-                supplierItemRows = listOf(
-                    StockMovementItemDraft(category = ProductCategory.SP, bucket = StockBucket.REGULAR)
-                )
+                supplierItemRows = listOf(StockMovementItemDraft(includeCategoryMetadata = !isGudangMode))
                 onDismiss()
             }
         }
@@ -530,8 +591,8 @@ fun StockMovementSheet(
                                         selectedType = if (isGudangMode) {
                                             when (group) {
                                                 MovementGroup.TRANSFER -> MovementType.TRANSFER_OUT
-                                                MovementGroup.RETURN -> returnKind.type
-                                                MovementGroup.RECEIPT -> MovementType.IN_NEW
+                                                MovementGroup.RETURN -> MovementType.OUT_RETURN
+                                                MovementGroup.RECEIPT -> MovementType.IN_REGULAR
                                             }
                                         } else {
                                             group.types.first()
@@ -555,16 +616,20 @@ fun StockMovementSheet(
                             GudangPengirimanSection(
                                 gudangHoStore = gudangHoStore,
                                 destinationStores = destinationStores,
-                                counterpartStoreId = counterpartStoreId,
-                                selectedCounterpart = selectedCounterpart,
+                                selectedDestinationIds = selectedDestinationIds,
+                                selectedDestinationStores = selectedDestinationStores,
                                 availableWarehouseStock = availableWarehouseStock,
+                                availableSkus = availableSkus,
                                 autoPairTransfer = autoPairTransfer,
                                 dateKey = dateKey,
-                                nextSjNumber = nextSjNumber,
+                                sjNumbers = dispatchSjNumbers,
                                 itemRows = itemRows,
                                 noteText = noteText,
                                 isSaving = isSaving,
-                                onSelectCounterpart = { counterpartStoreId = it },
+                                onSelectedDestinationsChange = { ids ->
+                                    selectedDestinationIds = ids
+                                    counterpartStoreId = ids.firstOrNull().orEmpty()
+                                },
                                 onToggleAutoPair = { autoPairTransfer = it },
                                 onOpenAddStore = { showAddStoreDialog = true },
                                 onOpenDatePicker = { showDatePicker = true },
@@ -581,19 +646,13 @@ fun StockMovementSheet(
                                 selectedStore = selectedStore,
                                 gudangHoStore = gudangHoStore,
                                 availableWarehouseStock = availableWarehouseStock,
-                                returnKind = returnKind,
+                                availableSkus = availableSkus,
                                 dateKey = dateKey,
                                 nextSjNumber = nextSjNumber,
                                 itemRows = returnItemRows,
                                 noteText = noteText,
                                 isSaving = isSaving,
                                 onSelectStore = { selectedStoreId = it },
-                                onSelectReturnKind = { kind ->
-                                    returnKind = kind
-                                    returnItemRows = returnItemRows.map { row ->
-                                        row.copy(category = kind.defaultCat, bucket = kind.bucket)
-                                    }
-                                },
                                 onOpenDatePicker = { showDatePicker = true },
                                 onUpdateItems = { returnItemRows = it },
                                 onNoteChange = { noteText = it },
@@ -606,6 +665,7 @@ fun StockMovementSheet(
                                 gudangHoStore = gudangHoStore,
                                 supplierName = supplierName,
                                 supplierDocRef = supplierDocRef,
+                                availableSkus = availableSkus,
                                 dateKey = dateKey,
                                 nextSjNumber = nextSjNumber,
                                 itemRows = supplierItemRows,
@@ -623,35 +683,22 @@ fun StockMovementSheet(
                         else -> {
                             // Standard Owner / SPG flow
                             val isStandardReturn = effectiveType.isReturnType
-                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text(
-                                    text = when {
-                                        effectiveType == MovementType.STOK_AWAL -> "Gudang HO (Stok Awal)"
-                                        effectiveType == MovementType.TRANSFER_OUT -> "Toko Asal (yang Mengirim)"
-                                        effectiveType == MovementType.TRANSFER_IN -> "Toko Penerima"
-                                        isStandardReturn -> "Toko Asal (yang Retur ke Gudang HO)"
-                                        else -> "Toko Penerima dari Gudang"
-                                    },
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                Row(
-                                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    activeStores.forEach { store ->
-                                        FilterChip(
-                                            selected = selectedStoreId == store.id,
-                                            onClick = {
-                                                selectedStoreId = store.id
-                                                if (counterpartStoreId == store.id) counterpartStoreId = ""
-                                            },
-                                            label = { Text("${store.name} · ID: ${store.id}", maxLines = 1) },
-                                            modifier = Modifier.testTag("movement_store_${store.id}")
-                                        )
-                                    }
-                                }
-                            }
+                            SingleStoreDropdownPicker(
+                                label = when {
+                                    effectiveType == MovementType.STOK_AWAL -> "Gudang HO (Stok Awal)"
+                                    effectiveType == MovementType.TRANSFER_OUT -> "Toko Asal (yang Mengirim)"
+                                    effectiveType == MovementType.TRANSFER_IN -> "Toko Penerima"
+                                    isStandardReturn -> "Toko Asal (yang Retur ke Gudang HO)"
+                                    else -> "Toko Penerima dari Gudang"
+                                },
+                                stores = activeStores,
+                                selectedStoreId = selectedStoreId,
+                                onSelectStore = { newId ->
+                                    selectedStoreId = newId
+                                    if (counterpartStoreId == newId) counterpartStoreId = ""
+                                },
+                                testTagPrefix = "movement_store"
+                            )
 
                             if (selectedGroup == MovementGroup.RETURN) {
                                 Surface(
@@ -799,19 +846,13 @@ fun StockMovementSheet(
                                             }
                                         }
                                     } else {
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                        ) {
-                                            counterpartOptions.forEach { store ->
-                                                FilterChip(
-                                                    selected = counterpartStoreId == store.id,
-                                                    onClick = { counterpartStoreId = store.id },
-                                                    label = { Text("${store.name} · ID: ${store.id}", maxLines = 1) },
-                                                    modifier = Modifier.testTag("movement_counterpart_${store.id}")
-                                                )
-                                            }
-                                        }
+                                        SingleStoreDropdownPicker(
+                                            label = "Pilih Toko Tujuan Langsung",
+                                            stores = counterpartOptions,
+                                            selectedStoreId = counterpartStoreId,
+                                            onSelectStore = { counterpartStoreId = it },
+                                            testTagPrefix = "movement_counterpart"
+                                        )
                                         if (selectedCounterpart != null) {
                                             Surface(
                                                 shape = RoundedCornerShape(10.dp),
@@ -1197,7 +1238,7 @@ fun StockMovementSheet(
                             else -> mov.resolvedType.shortLabel
                         }
                         val rowTitle = when {
-                            isStokAwal -> "Stok Awal Gudang${if (mov.sku.isNotBlank()) " · ${mov.sku}" else ""}"
+                            isStokAwal -> "Stok Awal Gudang${if (mov.sku.isNotBlank()) " · ${mov.sku}" else ""}${if (mov.resolvedSizeLabel.isNotBlank()) " (${mov.resolvedSizeLabel})" else ""}"
                             isSupplierReceipt -> "Gudang HO ← ${mov.counterpartStoreName.ifBlank { "Supplier" }}"
                             isGudangKirimMov && mov.counterpartStoreName.isNotBlank() -> "${mov.storeName} → ${mov.counterpartStoreName}"
                             isReturnMov -> "${mov.storeName} → Gudang HO"
@@ -1276,10 +1317,13 @@ fun StockMovementSheet(
                                         val dir = if (mov.resolvedType == MovementType.TRANSFER_OUT) "ke" else "dari"
                                         " · $dir ${mov.counterpartStoreName}"
                                     } else ""
-                                    val catInfo = if (mov.productCategory.isNotBlank()) " · ${mov.resolvedCategory.label}" else ""
+                                    val skuInfo = if (mov.sku.isNotBlank()) " · SKU: ${mov.sku}" else ""
+                                    val sizeInfo = if (mov.resolvedSizeLabel.isNotBlank()) " · Size: ${mov.resolvedSizeLabel}" else ""
+                                    val catInfo = if (!isGudangMode && mov.productCategory.isNotBlank()) " · ${mov.resolvedCategory.label}" else ""
+                                    val bucketInfo = if (!isGudangMode) " · ${mov.resolvedBucket.shortLabel}" else ""
                                     val priceInfo = if (mov.subtotal > 0L) " · ${formatRupiah(mov.subtotal)}" else ""
                                     Text(
-                                        text = "${formatDateDisplay(mov.dateKey)} · ${mov.resolvedBucket.shortLabel}$catInfo$pairInfo$priceInfo",
+                                        text = "${formatDateDisplay(mov.dateKey)}$bucketInfo$catInfo$skuInfo$sizeInfo$pairInfo$priceInfo",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -1341,17 +1385,22 @@ fun StockMovementSheet(
                                         )
                                     }
                                 }
-                                if (isOwner) {
-                                    if (onEditMovement != null) {
-                                        IconButton(onClick = { editTarget = mov }) {
-                                            Icon(
-                                                Icons.Rounded.Edit,
-                                                contentDescription = "Ubah riwayat stok",
-                                                tint = MaterialTheme.colorScheme.primary,
-                                                modifier = Modifier.size(18.dp)
-                                            )
-                                        }
+                                val canEditRow = (onEditMovementWithSku != null || onEditMovement != null) &&
+                                    (isOwner || (canEditSavedReturns && mov.resolvedType.isReturnType))
+                                if (canEditRow) {
+                                    IconButton(
+                                        onClick = { editTarget = mov },
+                                        modifier = Modifier.testTag("edit_movement_${mov.id}")
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.Edit,
+                                            contentDescription = "Ubah riwayat stok",
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(18.dp)
+                                        )
                                     }
+                                }
+                                if (isOwner) {
                                     IconButton(onClick = { deleteTarget = mov }) {
                                         Icon(
                                             Icons.Rounded.DeleteOutline,
@@ -1374,10 +1423,14 @@ fun StockMovementSheet(
         if (effectiveOrigin != null) {
             SuratJalanPreviewDialog(
                 sjNumber = nextSjNumber,
+                sjNumbers = dispatchSjNumbers,
                 dateKey = dateKey,
                 sourceStore = effectiveOrigin,
                 destStore = selectedCounterpart,
-                items = itemRows.filter { it.qty > 0L },
+                destStores = if (isGudangPengiriman) selectedDestinationStores else listOfNotNull(selectedCounterpart),
+                items = itemRows.filter {
+                    it.qty > 0L && (!isGudangPengiriman || (it.cleanSku.isNotBlank() && it.cleanSize.isNotBlank()))
+                },
                 note = noteText,
                 isSaving = isSaving,
                 isGudangMode = isGudangMode,
@@ -1388,16 +1441,11 @@ fun StockMovementSheet(
     }
 
     if (showReturnPreviewModal && selectedStore != null) {
-        val previewReturnKind = when {
-            isGudangRetur -> returnKind
-            activeBucket == StockBucket.NEW || effectiveType == MovementType.RETURN_NEW -> ReturnKind.BARANG_BARU
-            else -> ReturnKind.BARANG_LAMA
-        }
         val previewReturnTypeLabel = if (!isGudangRetur && effectiveType == MovementType.OUT_RETURN) {
             "Retur ke Gudang (HO) · ${activeBucket.shortLabel} (OUT_RETURN)"
         } else null
         val previewReturnItems = if (isGudangRetur) {
-            returnItemRows.filter { it.qty > 0L }
+            returnItemRows.filter { it.qty > 0L && it.cleanSku.isNotBlank() && it.cleanSize.isNotBlank() }
         } else {
             listOf(
                 StockMovementItemDraft(
@@ -1412,8 +1460,8 @@ fun StockMovementSheet(
             dateKey = dateKey,
             sourceStore = selectedStore,
             gudangHoStore = gudangHoStore,
-            returnKind = previewReturnKind,
-            returnTypeLabelOverride = previewReturnTypeLabel,
+            returnTypeLabel = previewReturnTypeLabel,
+            hideCategory = isGudangMode,
             items = previewReturnItems,
             note = noteText,
             isSaving = isSaving,
@@ -1451,9 +1499,10 @@ fun StockMovementSheet(
             supplierName = supplierName.trim(),
             supplierDocRef = manualSj,
             gudangHoStore = gudangHoStore,
-            items = supplierItemRows.filter { it.qty > 0L },
+            items = supplierItemRows.filter { it.qty > 0L && it.cleanSku.isNotBlank() && it.cleanSize.isNotBlank() },
             note = noteText,
             isSaving = isSaving,
+            hideCategory = isGudangMode,
             onDismiss = { showSupplierPreviewModal = false },
             onConfirmSave = saveSupplierBatch
         )
@@ -1530,24 +1579,104 @@ fun StockMovementSheet(
     }
 
     editTarget?.let { mov ->
-        val editAction = onEditMovement
-        if (editAction != null) {
+        val editWithSku = onEditMovementWithSku
+        val editLegacy = onEditMovement
+        if (editWithSku != null || editLegacy != null) {
+            val isReturnEdit = mov.resolvedType.isReturnType
+            var editSkuText by remember(mov.id) { mutableStateOf(mov.sku) }
+            var editSize by remember(mov.id) { mutableStateOf(mov.resolvedSizeLabel) }
             var editQtyText by remember(mov.id) { mutableStateOf(mov.qty.toString()) }
             var editPriceText by remember(mov.id) { mutableStateOf(if (mov.unitPrice > 0L) mov.unitPrice.toString() else "") }
             var editDateKey by remember(mov.id) { mutableStateOf(mov.dateKey) }
             var editNoteText by remember(mov.id) { mutableStateOf(mov.note) }
+            var editBucket by remember(mov.id) { mutableStateOf(mov.resolvedBucket) }
+            var editCategory by remember(mov.id) { mutableStateOf(mov.resolvedCategory) }
             val parsedQty = parseLongInput(editQtyText, 10_000_000L)
             val parsedPrice = parseLongInput(editPriceText, 100_000_000_000L)
             AlertDialog(
                 onDismissRequest = { editTarget = null },
-                title = { Text("Ubah Transaksi Stok") },
+                title = {
+                    Text(if (isReturnEdit) "Ubah Data Retur Tersimpan" else "Ubah Transaksi Stok")
+                },
                 text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Column(
+                        modifier = Modifier.verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
                         Text(
                             text = "${mov.resolvedType.label} · ${mov.counterpartStoreName.ifBlank { mov.storeName }}",
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                        if (isGudangMode) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.Top
+                            ) {
+                                OutlinedTextField(
+                                    value = editSkuText,
+                                    onValueChange = { editSkuText = it.take(80) },
+                                    label = { Text("SKU / Artikel") },
+                                    placeholder = { Text("Mis. KAO-001") },
+                                    singleLine = true,
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.weight(1f).testTag("edit_movement_sku_input")
+                                )
+                                GarmentSizeDropdown(
+                                    selectedSize = editSize,
+                                    onSelectSize = { editSize = it },
+                                    label = "Size",
+                                    allowClear = true,
+                                    modifier = Modifier.width(114.dp),
+                                    testTag = "edit_movement_size_dropdown"
+                                )
+                            }
+                        } else if (isReturnEdit) {
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(
+                                    text = "Jenis Stok Retur",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    StockBucket.entries.forEach { b ->
+                                        FilterChip(
+                                            selected = editBucket == b,
+                                            onClick = { editBucket = b },
+                                            label = { Text(b.shortLabel) },
+                                            modifier = Modifier.testTag("edit_return_bucket_${b.name}")
+                                        )
+                                    }
+                                }
+                            }
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(
+                                    text = "Kategori Produk",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    ProductCategory.entries.forEach { cat ->
+                                        FilterChip(
+                                            selected = editCategory == cat,
+                                            onClick = {
+                                                editCategory = cat
+                                                editBucket = cat.defaultStockBucket
+                                            },
+                                            label = { Text(cat.label) },
+                                            modifier = Modifier.testTag("edit_return_cat_${cat.name}")
+                                        )
+                                    }
+                                }
+                            }
+                        }
                         OutlinedTextField(
                             value = editQtyText,
                             onValueChange = { editQtyText = it.filter { c -> c.isDigit() }.take(7) },
@@ -1555,7 +1684,7 @@ fun StockMovementSheet(
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                             singleLine = true,
                             shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier.fillMaxWidth().testTag("edit_movement_qty_input")
                         )
                         OutlinedTextField(
                             value = editDateKey,
@@ -1563,7 +1692,7 @@ fun StockMovementSheet(
                             label = { Text("Tanggal (YYYY-MM-DD)") },
                             singleLine = true,
                             shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier.fillMaxWidth().testTag("edit_movement_date_input")
                         )
                         OutlinedTextField(
                             value = editPriceText,
@@ -1572,7 +1701,7 @@ fun StockMovementSheet(
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                             singleLine = true,
                             shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier.fillMaxWidth().testTag("edit_movement_price_input")
                         )
                         OutlinedTextField(
                             value = editNoteText,
@@ -1580,18 +1709,43 @@ fun StockMovementSheet(
                             label = { Text("No. SJ & Catatan") },
                             singleLine = true,
                             shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier.fillMaxWidth().testTag("edit_movement_note_input")
                         )
                     }
                 },
                 confirmButton = {
                     Button(
                         onClick = {
-                            editAction(mov.id, editDateKey, parsedQty, parsedPrice, editNoteText) {
-                                editTarget = null
+                            if (isGudangMode && editWithSku != null) {
+                                editWithSku(
+                                    mov.id,
+                                    editDateKey,
+                                    editSkuText.trim(),
+                                    editSize,
+                                    parsedQty,
+                                    parsedPrice,
+                                    editNoteText,
+                                    null,
+                                    null
+                                ) {
+                                    editTarget = null
+                                }
+                            } else if (editLegacy != null) {
+                                editLegacy(
+                                    mov.id,
+                                    editDateKey,
+                                    parsedQty,
+                                    parsedPrice,
+                                    editNoteText,
+                                    if (!isGudangMode && isReturnEdit) editBucket else null,
+                                    if (!isGudangMode && isReturnEdit) editCategory else null
+                                ) {
+                                    editTarget = null
+                                }
                             }
                         },
-                        enabled = !isSaving && parsedQty > 0L && editDateKey.matches(Regex("^\\d{4}-\\d{2}-\\d{2}$"))
+                        enabled = !isSaving && parsedQty > 0L && editDateKey.matches(Regex("^\\d{4}-\\d{2}-\\d{2}$")),
+                        modifier = Modifier.testTag("confirm_edit_movement_button")
                     ) {
                         Text(if (isSaving) "Menyimpan..." else "Simpan & Hitung Ulang")
                     }
@@ -1685,16 +1839,17 @@ private fun AddDestinationStoreDialog(
 private fun GudangPengirimanSection(
     gudangHoStore: StoreOutlet,
     destinationStores: List<StoreOutlet>,
-    counterpartStoreId: String,
-    selectedCounterpart: StoreOutlet?,
+    selectedDestinationIds: Set<String>,
+    selectedDestinationStores: List<StoreOutlet>,
     availableWarehouseStock: Long?,
+    availableSkus: List<String>,
     autoPairTransfer: Boolean,
     dateKey: String,
-    nextSjNumber: String,
+    sjNumbers: List<String>,
     itemRows: List<StockMovementItemDraft>,
     noteText: String,
     isSaving: Boolean,
-    onSelectCounterpart: (String) -> Unit,
+    onSelectedDestinationsChange: (Set<String>) -> Unit,
     onToggleAutoPair: (Boolean) -> Unit,
     onOpenAddStore: () -> Unit,
     onOpenDatePicker: () -> Unit,
@@ -1703,8 +1858,16 @@ private fun GudangPengirimanSection(
     onSaveDirectClick: () -> Unit,
     onPreviewClick: () -> Unit
 ) {
-    val totalShipQty = itemRows.sumOf { it.qty }
-    val isInsufficientStock = availableWarehouseStock != null && totalShipQty > availableWarehouseStock
+    val branchCount = selectedDestinationStores.size
+    val perBranchQty = itemRows.sumOf { it.qty }
+    val totalShipQty = perBranchQty * branchCount.toLong()
+    val availStock = availableWarehouseStock
+    val isInsufficientStock = availStock != null && totalShipQty > availStock
+    val sjDisplay = when {
+        sjNumbers.isEmpty() -> "-"
+        sjNumbers.size == 1 -> sjNumbers.first()
+        else -> "${sjNumbers.first()} s.d. ${sjNumbers.last()}"
+    }
 
     // 1. Gudang Asal (Default Read-only Gudang HO)
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1741,20 +1904,20 @@ private fun GudangPengirimanSection(
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "ID: ${gudangHoStore.id} · Pusat Distribusi",
-                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+                        text = "Pusat Distribusi · Pengiriman langsung ke cabang",
+                        style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                if (availableWarehouseStock != null) {
-                    val stockLow = availableWarehouseStock <= 0L || isInsufficientStock
+                if (availStock != null) {
+                    val stockLow = availStock <= 0L || isInsufficientStock
                     Surface(
                         shape = RoundedCornerShape(8.dp),
                         color = if (stockLow) MaterialTheme.colorScheme.errorContainer
                         else MaterialTheme.colorScheme.primaryContainer
                     ) {
                         Text(
-                            text = "Stok Akhir: ${formatNumber(availableWarehouseStock.coerceAtLeast(0L))} pcs",
+                            text = "Stok Akhir: ${formatNumber(availStock.coerceAtLeast(0L))} pcs",
                             style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
                             fontWeight = FontWeight.Bold,
                             color = if (stockLow) MaterialTheme.colorScheme.onErrorContainer
@@ -1762,25 +1925,12 @@ private fun GudangPengirimanSection(
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                         )
                     }
-                } else {
-                    Surface(
-                        shape = RoundedCornerShape(6.dp),
-                        color = MaterialTheme.colorScheme.primaryContainer
-                    ) {
-                        Text(
-                            text = "HO",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                        )
-                    }
                 }
             }
         }
     }
 
-    // 2. Toko Tujuan *
+    // 2. Toko Tujuan * (Menu Pilihan Toko Langsung — Multi-Cabang)
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -1788,17 +1938,26 @@ private fun GudangPengirimanSection(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = "Toko Tujuan *",
+                text = "Menu Pilihan Cabang Tujuan *",
                 style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-            TextButton(
-                onClick = onOpenAddStore,
-                modifier = Modifier.testTag("quick_add_destination_store_button")
-            ) {
-                Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(modifier = Modifier.width(4.dp))
-                Text("Tambah Toko Tujuan")
+            if (destinationStores.isEmpty()) {
+                TextButton(
+                    onClick = onOpenAddStore,
+                    modifier = Modifier.testTag("quick_add_destination_store_button")
+                ) {
+                    Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Tambah Toko")
+                }
+            } else {
+                Text(
+                    text = "$branchCount/${destinationStores.size} dipilih",
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary
+                )
             }
         }
 
@@ -1821,27 +1980,19 @@ private fun GudangPengirimanSection(
                         modifier = Modifier.size(20.dp)
                     )
                     Text(
-                        text = "Belum ada toko tujuan yang terdaftar. Klik \"Tambah Toko Tujuan\" di atas.",
+                        text = "Belum ada cabang aktif terdaftar. Klik \"Tambah Toko\" di atas untuk mendaftarkan cabang pertama.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onErrorContainer
                     )
                 }
             }
         } else {
-            Row(
-                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                destinationStores.forEach { store ->
-                    FilterChip(
-                        selected = counterpartStoreId == store.id,
-                        onClick = { onSelectCounterpart(store.id) },
-                        label = { Text("${store.name} (${store.resolvedChannel.displayName}) · ID: ${store.id}", maxLines = 1) },
-                        modifier = Modifier.testTag("movement_counterpart_${store.id}")
-                    )
-                }
-            }
-            if (selectedCounterpart != null) {
+            MultiStoreSelectionMenu(
+                stores = destinationStores,
+                selectedStoreIds = selectedDestinationIds,
+                onSelectedStoreIdsChange = onSelectedDestinationsChange
+            )
+            if (selectedDestinationStores.isNotEmpty()) {
                 Surface(
                     shape = RoundedCornerShape(10.dp),
                     color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f),
@@ -1854,13 +2005,21 @@ private fun GudangPengirimanSection(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Tujuan: ${selectedCounterpart.name} · ID: ${selectedCounterpart.id}",
+                                text = if (branchCount == 1) {
+                                    "Tujuan: ${selectedDestinationStores.first().name}"
+                                } else {
+                                    "Mutasi Serentak ke $branchCount Cabang"
+                                },
                                 style = MaterialTheme.typography.bodySmall,
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.primary
                             )
                             Text(
-                                text = "Otomatis catat stok keluar Gudang HO & masuk ke ${selectedCounterpart.name}",
+                                text = if (branchCount == 1) {
+                                    "Otomatis catat stok keluar Gudang HO & kirim notif SPG tujuan"
+                                } else {
+                                    "Otomatis buat $branchCount Surat Jalan terpisah & notif semua SPG cabang"
+                                },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -1875,48 +2034,41 @@ private fun GudangPengirimanSection(
     // 3. Date & Auto SJ
     DateAndSjStrip(
         dateKey = dateKey,
-        nextSjNumber = nextSjNumber,
-        sjLabel = "No. SJ Pengiriman (Otomatis)",
+        nextSjNumber = sjDisplay,
+        sjLabel = if (branchCount > 1) "No. SJ Otomatis ($branchCount Surat Jalan)" else "No. SJ Pengiriman (Otomatis)",
         onOpenDatePicker = onOpenDatePicker
     )
 
-    // 4. Rincian Barang Pengiriman
+    // 4. Rincian Daftar SKU / Artikel Pengiriman
     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Column {
+        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
             Text(
-                text = "Rincian Barang Pengiriman (${itemRows.size})",
+                text = "Daftar SKU / Artikel Kirim (${itemRows.size})",
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.Bold
             )
             Text(
-                text = "Baris baru otomatis ditambahkan di paling atas (#1)",
+                text = "Semua varian SKU disimpan dalam 1 No. Surat Jalan",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-        }
-        TextButton(
-            onClick = { onUpdateItems(prependItemRow(itemRows, StockMovementItemDraft())) },
-            modifier = Modifier.testTag("add_item_row_button")
-        ) {
-            Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-            Spacer(modifier = Modifier.width(4.dp))
-            Text("Tambah Baris")
         }
     }
 
     itemRows.forEachIndexed { index, rowItem ->
         key(rowItem.id) {
-            ItemRowCard(
+            GudangSkuItemRowCard(
                 index = index,
                 totalRows = itemRows.size,
                 rowItem = rowItem,
+                availableSkus = availableSkus,
                 canDelete = itemRows.size > 1,
-                priceLabel = "Harga Satuan (Rp) *",
+                priceLabel = "Harga Satuan (Rp)",
                 onDelete = { onUpdateItems(itemRows.filterIndexed { i, _ -> i != index }) },
                 onUpdate = { updated ->
                     onUpdateItems(itemRows.mapIndexed { i, it -> if (i == index) updated else it })
@@ -1925,25 +2077,93 @@ private fun GudangPengirimanSection(
         }
     }
 
-    val totalQty = itemRows.sumOf { it.qty }
-    val totalVal = itemRows.sumOf { it.subtotal }
+    androidx.compose.material3.OutlinedButton(
+        onClick = {
+            onUpdateItems(
+                prependItemRow(
+                    itemRows,
+                    StockMovementItemDraft(includeCategoryMetadata = false)
+                )
+            )
+        },
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(48.dp)
+            .testTag("add_item_row_button")
+    ) {
+        Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+        Spacer(modifier = Modifier.width(6.dp))
+        Text("+ Tambah Varian SKU", fontWeight = FontWeight.Bold)
+    }
+
+    val totalQtyPerBranch = itemRows.sumOf { it.qty }
+    val totalValPerBranch = itemRows.sumOf { it.subtotal }
+    val grandTotalQty = totalQtyPerBranch * branchCount.coerceAtLeast(0).toLong()
+    val grandTotalVal = totalValPerBranch * branchCount.coerceAtLeast(0).toLong()
     Surface(
         shape = RoundedCornerShape(10.dp),
         color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f),
         modifier = Modifier.fillMaxWidth()
     ) {
-        Row(
+        Column(
             modifier = Modifier.padding(10.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+            verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            Text("Total Pengiriman:", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold)
-            Text(
-                text = "${formatNumber(totalQty)} pcs · ${formatRupiah(totalVal)}",
-                style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily),
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.primary
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = if (branchCount > 1) "Total Qty per Cabang:" else "Total Qty:",
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    text = "${formatNumber(totalQtyPerBranch)} pcs",
+                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily),
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = if (branchCount > 1) "Total Nilai per Cabang:" else "Total Nilai:",
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    text = formatRupiah(totalValPerBranch),
+                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily),
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+            if (branchCount > 1) {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Total Keluar HO ($branchCount cabang):",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "${formatNumber(grandTotalQty)} pcs · ${formatRupiah(grandTotalVal)}",
+                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily),
+                        fontWeight = FontWeight.Bold,
+                        color = if (isInsufficientStock) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+                    )
+                }
+            }
         }
     }
 
@@ -1957,7 +2177,7 @@ private fun GudangPengirimanSection(
         modifier = Modifier.fillMaxWidth().testTag("movement_note_input")
     )
 
-    if (isInsufficientStock && totalQty > 0L) {
+    if (isInsufficientStock && grandTotalQty > 0L && availStock != null) {
         Surface(
             shape = RoundedCornerShape(12.dp),
             color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.65f),
@@ -1976,7 +2196,7 @@ private fun GudangPengirimanSection(
                     modifier = Modifier.size(20.dp)
                 )
                 Text(
-                    text = "Stok gudang tidak mencukupi! Tersedia ${formatNumber(availableWarehouseStock!!.coerceAtLeast(0L))} pcs, sedangkan total dikirim ${formatNumber(totalQty)} pcs.",
+                    text = "Stok gudang tidak mencukupi! Tersedia ${formatNumber(availStock.coerceAtLeast(0L))} pcs, dibutuhkan ${formatNumber(grandTotalQty)} pcs (${formatNumber(totalQtyPerBranch)} pcs × $branchCount cabang).",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onErrorContainer
                 )
@@ -1984,11 +2204,38 @@ private fun GudangPengirimanSection(
         }
     }
 
-    val canProceed = selectedCounterpart != null && itemRows.any { it.qty > 0L } && !isInsufficientStock
-    if (!canProceed && !isInsufficientStock) {
+    var transferValidationError by remember(selectedDestinationStores, itemRows, isInsufficientStock) {
+        mutableStateOf<String?>(null)
+    }
+    val hasValidSkuRows = itemRows.isNotEmpty() && itemRows.all {
+        it.cleanSku.isNotBlank() && it.cleanSize.isNotBlank() && it.qty > 0L
+    }
+    val canProceed = selectedDestinationStores.isNotEmpty() && hasValidSkuRows && !isInsufficientStock
+    val missingTransferHint = when {
+        selectedDestinationStores.isEmpty() -> "Pilih minimal 1 cabang tujuan dari menu di atas."
+        itemRows.any { it.cleanSku.isBlank() } -> "Isi kode SKU / Artikel pada setiap baris barang."
+        itemRows.any { it.cleanSize.isBlank() } -> "Pilih varian Size (S–5XL) pada setiap baris barang."
+        itemRows.any { it.qty <= 0L } -> "Isi Qty lebih dari 0 pcs pada setiap baris barang."
+        isInsufficientStock -> "Stok Gudang HO tidak mencukupi total pengiriman."
+        else -> null
+    }
+    if (transferValidationError != null) {
+        Surface(
+            shape = RoundedCornerShape(10.dp),
+            color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.65f),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.55f)),
+            modifier = Modifier.fillMaxWidth().testTag("transfer_validation_error")
+        ) {
+            Text(
+                text = transferValidationError.orEmpty(),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onErrorContainer,
+                modifier = Modifier.padding(10.dp)
+            )
+        }
+    } else if (!canProceed && !isInsufficientStock && missingTransferHint != null) {
         Text(
-            text = if (selectedCounterpart == null) "Pilih toko tujuan terlebih dahulu."
-            else "Isi minimal 1 barang dengan Qty > 0 pcs.",
+            text = missingTransferHint,
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -1998,24 +2245,43 @@ private fun GudangPengirimanSection(
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Button(
-            onClick = onSaveDirectClick,
-            enabled = !isSaving && canProceed,
+            onClick = {
+                if (canProceed) {
+                    transferValidationError = null
+                    onSaveDirectClick()
+                } else {
+                    transferValidationError = missingTransferHint ?: "Lengkapi SKU / Artikel dan Qty pengiriman terlebih dahulu."
+                }
+            },
+            enabled = !isSaving && !isInsufficientStock,
             shape = RoundedCornerShape(12.dp),
-            modifier = Modifier.weight(1.25f).height(48.dp).testTag("save_gudang_transfer_button")
+            modifier = Modifier.weight(1.4f).height(50.dp).testTag("save_gudang_transfer_button")
         ) {
-            Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+            Icon(Icons.Rounded.LocalShipping, contentDescription = null, modifier = Modifier.size(18.dp))
             Spacer(modifier = Modifier.width(6.dp))
             Text(
-                text = if (isSaving) "Menyimpan..." else "Simpan (${formatNumber(totalQty)} pcs)",
+                text = when {
+                    isSaving -> "Menyimpan..."
+                    branchCount > 1 -> "Catat & Kirim Serentak ($branchCount)"
+                    else -> "Catat & Kirim (${formatNumber(grandTotalQty)} pcs)"
+                },
                 maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+                overflow = TextOverflow.Ellipsis,
+                fontWeight = FontWeight.Bold
             )
         }
         androidx.compose.material3.OutlinedButton(
-            onClick = onPreviewClick,
-            enabled = !isSaving && canProceed,
+            onClick = {
+                if (canProceed) {
+                    transferValidationError = null
+                    onPreviewClick()
+                } else {
+                    transferValidationError = missingTransferHint ?: "Lengkapi SKU / Artikel dan Qty pengiriman terlebih dahulu."
+                }
+            },
+            enabled = !isSaving && !isInsufficientStock,
             shape = RoundedCornerShape(12.dp),
-            modifier = Modifier.weight(0.95f).height(48.dp).testTag("preview_surat_jalan_button")
+            modifier = Modifier.weight(0.85f).height(50.dp).testTag("preview_surat_jalan_button")
         ) {
             Icon(Icons.Rounded.ReceiptLong, contentDescription = null, modifier = Modifier.size(18.dp))
             Spacer(modifier = Modifier.width(4.dp))
@@ -2024,7 +2290,6 @@ private fun GudangPengirimanSection(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun GudangReturSection(
     stores: List<StoreOutlet>,
@@ -2032,14 +2297,13 @@ private fun GudangReturSection(
     selectedStore: StoreOutlet?,
     gudangHoStore: StoreOutlet,
     availableWarehouseStock: Long?,
-    returnKind: ReturnKind,
+    availableSkus: List<String>,
     dateKey: String,
     nextSjNumber: String,
     itemRows: List<StockMovementItemDraft>,
     noteText: String,
     isSaving: Boolean,
     onSelectStore: (String) -> Unit,
-    onSelectReturnKind: (ReturnKind) -> Unit,
     onOpenDatePicker: () -> Unit,
     onUpdateItems: (List<StockMovementItemDraft>) -> Unit,
     onNoteChange: (String) -> Unit,
@@ -2047,29 +2311,17 @@ private fun GudangReturSection(
     onPreviewClick: () -> Unit
 ) {
     val totalReturQty = itemRows.sumOf { it.qty }
-    val isInsufficientStock = availableWarehouseStock != null && totalReturQty > availableWarehouseStock
+    val availStock = availableWarehouseStock
+    val isInsufficientStock = availStock != null && totalReturQty > availStock
 
-    // 1. Toko Asal Retur
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text(
-            text = "Toko Asal (yang Mengembalikan) *",
-            style = MaterialTheme.typography.labelLarge,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        Row(
-            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            stores.forEach { store ->
-                FilterChip(
-                    selected = selectedStoreId == store.id,
-                    onClick = { onSelectStore(store.id) },
-                    label = { Text("${store.name} · ID: ${store.id}", maxLines = 1) },
-                    modifier = Modifier.testTag("retur_store_${store.id}")
-                )
-            }
-        }
-    }
+    // 1. Toko Asal Retur (Menu Pilihan Toko Langsung)
+    SingleStoreDropdownPicker(
+        label = "Toko Asal (yang Mengembalikan) *",
+        stores = stores,
+        selectedStoreId = selectedStoreId,
+        onSelectStore = onSelectStore,
+        testTagPrefix = "retur_store"
+    )
 
     // 2. Tujuan Retur (Read-only Gudang HO)
     Surface(
@@ -2110,15 +2362,15 @@ private fun GudangReturSection(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-            if (availableWarehouseStock != null) {
-                val stockLow = availableWarehouseStock <= 0L || isInsufficientStock
+            if (availStock != null) {
+                val stockLow = availStock <= 0L || isInsufficientStock
                 Surface(
                     shape = RoundedCornerShape(8.dp),
                     color = if (stockLow) MaterialTheme.colorScheme.errorContainer
                     else MaterialTheme.colorScheme.secondaryContainer
                 ) {
                     Text(
-                        text = "Stok: ${formatNumber(availableWarehouseStock.coerceAtLeast(0L))}",
+                        text = "Stok: ${formatNumber(availStock.coerceAtLeast(0L))}",
                         style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
                         fontWeight = FontWeight.Bold,
                         color = if (stockLow) MaterialTheme.colorScheme.onErrorContainer
@@ -2130,33 +2382,7 @@ private fun GudangReturSection(
         }
     }
 
-    // 3. Jenis Retur: Barang Lama, Barang Baru, atau SP
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text(
-            text = "Jenis Retur *",
-            style = MaterialTheme.typography.labelLarge,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            ReturnKind.entries.forEach { kind ->
-                FilterChip(
-                    selected = returnKind == kind,
-                    onClick = { onSelectReturnKind(kind) },
-                    label = { Text(kind.label) },
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = MaterialTheme.colorScheme.errorContainer,
-                        selectedLabelColor = MaterialTheme.colorScheme.onErrorContainer
-                    ),
-                    modifier = Modifier.testTag("retur_kind_${kind.name}")
-                )
-            }
-        }
-    }
-
-    // 4. Date & Auto SJ
+    // 3. Date & Auto SJ
     DateAndSjStrip(
         dateKey = dateKey,
         nextSjNumber = nextSjNumber,
@@ -2164,64 +2390,56 @@ private fun GudangReturSection(
         onOpenDatePicker = onOpenDatePicker
     )
 
-    // 5. Rincian Barang Retur
+    // 4. Rincian Daftar SKU / Artikel Retur
     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Column {
-            Text(
-                text = "Rincian Barang Retur (${itemRows.size})",
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.Bold
-            )
-            Text(
-                text = "Baris baru otomatis ditambahkan di paling atas (#1)",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
-        TextButton(
-            onClick = {
-                onUpdateItems(
-                    prependItemRow(
-                        itemRows,
-                        StockMovementItemDraft(
-                            category = returnKind.defaultCat,
-                            bucket = returnKind.bucket
-                        )
-                    )
-                )
-            },
-            modifier = Modifier.testTag("add_retur_row_button")
-        ) {
-            Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-            Spacer(modifier = Modifier.width(4.dp))
-            Text("Tambah Baris")
-        }
+    Column {
+        Text(
+            text = "Daftar SKU / Artikel Retur (${itemRows.size})",
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.Bold
+        )
+        Text(
+            text = "Semua varian SKU retur tercatat dalam 1 No. SJ Retur",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
     }
 
     itemRows.forEachIndexed { index, rowItem ->
         key(rowItem.id) {
-            ItemRowCard(
+            GudangSkuItemRowCard(
                 index = index,
                 totalRows = itemRows.size,
                 rowItem = rowItem,
+                availableSkus = availableSkus,
                 canDelete = itemRows.size > 1,
                 priceLabel = "Harga Satuan (Rp)",
-                showBucketPicker = false,
                 onDelete = { onUpdateItems(itemRows.filterIndexed { i, _ -> i != index }) },
                 onUpdate = { updated ->
-                    onUpdateItems(
-                        itemRows.mapIndexed { i, it ->
-                            if (i == index) updated.copy(bucket = returnKind.bucket) else it
-                        }
-                    )
+                    onUpdateItems(itemRows.mapIndexed { i, it -> if (i == index) updated else it })
                 }
             )
         }
+    }
+
+    androidx.compose.material3.OutlinedButton(
+        onClick = {
+            onUpdateItems(
+                prependItemRow(
+                    itemRows,
+                    StockMovementItemDraft(includeCategoryMetadata = false)
+                )
+            )
+        },
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(48.dp)
+            .testTag("add_retur_row_button")
+    ) {
+        Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+        Spacer(modifier = Modifier.width(6.dp))
+        Text("+ Tambah Varian SKU", fontWeight = FontWeight.Bold)
     }
 
     val totalQty = itemRows.sumOf { it.qty }
@@ -2231,18 +2449,36 @@ private fun GudangReturSection(
         color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.4f),
         modifier = Modifier.fillMaxWidth()
     ) {
-        Row(
+        Column(
             modifier = Modifier.padding(10.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+            verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            Text("Total Retur ke HO:", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold)
-            Text(
-                text = if (totalVal > 0L) "${formatNumber(totalQty)} pcs · ${formatRupiah(totalVal)}" else "${formatNumber(totalQty)} pcs",
-                style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily),
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.error
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Total Qty Retur:", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+                Text(
+                    text = "${formatNumber(totalQty)} pcs",
+                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily),
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.error
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Total Nilai Retur:", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+                Text(
+                    text = formatRupiah(totalVal),
+                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily),
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.error
+                )
+            }
         }
     }
 
@@ -2258,7 +2494,7 @@ private fun GudangReturSection(
 
     var returValidationError by remember(selectedStoreId, itemRows) { mutableStateOf<String?>(null) }
 
-    if (isInsufficientStock && totalQty > 0L) {
+    if (isInsufficientStock && totalQty > 0L && availStock != null) {
         Surface(
             shape = RoundedCornerShape(12.dp),
             color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f),
@@ -2277,7 +2513,7 @@ private fun GudangReturSection(
                     modifier = Modifier.size(20.dp)
                 )
                 Text(
-                    text = "Info: Total retur (${formatNumber(totalQty)} pcs) melebihi saldo Gudang HO tercatat (${formatNumber(availableWarehouseStock!!.coerceAtLeast(0L))} pcs), tetap dapat disimpan.",
+                    text = "Info: Total retur (${formatNumber(totalQty)} pcs) melebihi saldo Gudang HO tercatat (${formatNumber(availStock.coerceAtLeast(0L))} pcs), tetap dapat disimpan.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSecondaryContainer
                 )
@@ -2285,10 +2521,15 @@ private fun GudangReturSection(
         }
     }
 
-    val canProceed = selectedStore != null && itemRows.any { it.qty > 0L }
+    val hasValidSkuRows = itemRows.isNotEmpty() && itemRows.all {
+        it.cleanSku.isNotBlank() && it.cleanSize.isNotBlank() && it.qty > 0L
+    }
+    val canProceed = selectedStore != null && hasValidSkuRows
     val missingReturHint = when {
         selectedStore == null -> "Pilih toko asal retur terlebih dahulu."
-        itemRows.none { it.qty > 0L } -> "Isi minimal 1 barang retur dengan Qty > 0 pcs."
+        itemRows.any { it.cleanSku.isBlank() } -> "Isi kode SKU / Artikel pada setiap baris barang retur."
+        itemRows.any { it.cleanSize.isBlank() } -> "Pilih varian Size (S–5XL) pada setiap baris barang retur."
+        itemRows.any { it.qty <= 0L } -> "Isi Qty lebih dari 0 pcs pada setiap baris barang retur."
         else -> null
     }
     if (returValidationError != null) {
@@ -2363,6 +2604,7 @@ private fun GudangSupplierSection(
     gudangHoStore: StoreOutlet,
     supplierName: String,
     supplierDocRef: String,
+    availableSkus: List<String>,
     dateKey: String,
     nextSjNumber: String,
     itemRows: List<StockMovementItemDraft>,
@@ -2474,41 +2716,28 @@ private fun GudangSupplierSection(
         }
     }
 
-    // 4. Daftar Barang Masuk dari Supplier
+    // 4. Daftar SKU / Artikel Barang Masuk dari Supplier
     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Column {
-            Text(
-                text = "Daftar Barang dari Supplier (${itemRows.size})",
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.Bold
-            )
-            Text(
-                text = "Baris baru otomatis ditambahkan di paling atas (#1)",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
-        TextButton(
-            onClick = { onUpdateItems(prependItemRow(itemRows, StockMovementItemDraft(category = ProductCategory.SP))) },
-            modifier = Modifier.testTag("add_supplier_row_button")
-        ) {
-            Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-            Spacer(modifier = Modifier.width(4.dp))
-            Text("Tambah Baris")
-        }
+    Column {
+        Text(
+            text = "Daftar SKU / Artikel Terima Barang (${itemRows.size})",
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.Bold
+        )
+        Text(
+            text = "Seluruh varian SKU disimpan dalam 1 No. dokumen referensi penerimaan",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
     }
 
     itemRows.forEachIndexed { index, rowItem ->
         key(rowItem.id) {
-            ItemRowCard(
+            GudangSkuItemRowCard(
                 index = index,
                 totalRows = itemRows.size,
                 rowItem = rowItem,
+                availableSkus = availableSkus,
                 canDelete = itemRows.size > 1,
                 priceLabel = "Harga Satuan (Rp)",
                 onDelete = { onUpdateItems(itemRows.filterIndexed { i, _ -> i != index }) },
@@ -2519,6 +2748,26 @@ private fun GudangSupplierSection(
         }
     }
 
+    androidx.compose.material3.OutlinedButton(
+        onClick = {
+            onUpdateItems(
+                prependItemRow(
+                    itemRows,
+                    StockMovementItemDraft(includeCategoryMetadata = false)
+                )
+            )
+        },
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(48.dp)
+            .testTag("add_supplier_row_button")
+    ) {
+        Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+        Spacer(modifier = Modifier.width(6.dp))
+        Text("+ Tambah Varian SKU", fontWeight = FontWeight.Bold)
+    }
+
     val totalQty = itemRows.sumOf { it.qty }
     val totalVal = itemRows.sumOf { it.subtotal }
     Surface(
@@ -2526,18 +2775,36 @@ private fun GudangSupplierSection(
         color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.5f),
         modifier = Modifier.fillMaxWidth()
     ) {
-        Row(
+        Column(
             modifier = Modifier.padding(10.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+            verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            Text("Total Barang Masuk:", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold)
-            Text(
-                text = if (totalVal > 0L) "${formatNumber(totalQty)} pcs · ${formatRupiah(totalVal)}" else "${formatNumber(totalQty)} pcs",
-                style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily),
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.primary
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Total Qty Masuk:", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+                Text(
+                    text = "${formatNumber(totalQty)} pcs",
+                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily),
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onTertiaryContainer
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Total Nilai Masuk:", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+                Text(
+                    text = formatRupiah(totalVal),
+                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily),
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
         }
     }
 
@@ -2552,12 +2819,17 @@ private fun GudangSupplierSection(
     )
 
     var supplierValidationError by remember(supplierName, supplierDocRef, itemRows) { mutableStateOf<String?>(null) }
-    val canProceed = supplierName.isNotBlank() && itemRows.any { it.qty > 0L }
+    val hasValidSkuRows = itemRows.isNotEmpty() && itemRows.all {
+        it.cleanSku.isNotBlank() && it.cleanSize.isNotBlank() && it.qty > 0L
+    }
+    val canProceed = supplierName.isNotBlank() && hasValidSkuRows
     val missingSupplierHint = if (!canProceed) {
         val missing = buildList {
             if (supplierName.isBlank()) add("Nama Supplier / Pabrik")
-            if (itemRows.none { it.qty > 0L }) add("Qty > 0 pcs")
-        }.joinToString(" & ")
+            if (itemRows.any { it.cleanSku.isBlank() }) add("SKU / Artikel tiap baris")
+            if (itemRows.any { it.cleanSize.isBlank() }) add("Varian Size (S–5XL) tiap baris")
+            if (itemRows.any { it.qty <= 0L }) add("Qty > 0 pcs tiap baris")
+        }.joinToString(", ")
         "Lengkapi terlebih dahulu: $missing (No. SJ otomatis: $nextSjNumber bila kosong)."
     } else null
 
@@ -2702,6 +2974,264 @@ private fun DateAndSjStrip(
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onPrimaryContainer,
                     modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun GarmentSizeDropdown(
+    selectedSize: String,
+    onSelectSize: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    label: String = "Size *",
+    allowClear: Boolean = false,
+    testTag: String = "size_dropdown"
+) {
+    var expanded by remember { mutableStateOf(false) }
+    val normalized = GarmentSize.normalize(selectedSize)
+    Box(modifier = modifier) {
+        OutlinedTextField(
+            value = normalized.ifBlank { if (allowClear) "-" else "" },
+            onValueChange = {},
+            readOnly = true,
+            label = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            placeholder = { Text("Pilih") },
+            trailingIcon = {
+                Icon(
+                    imageVector = Icons.Rounded.ArrowDropDown,
+                    contentDescription = "Pilih varian size"
+                )
+            },
+            singleLine = true,
+            shape = RoundedCornerShape(10.dp),
+            modifier = Modifier.fillMaxWidth()
+        )
+        Box(
+            modifier = Modifier
+                .matchParentSize()
+                .clip(RoundedCornerShape(10.dp))
+                .clickable(role = Role.DropdownList) {
+                    expanded = true
+                }
+                .testTag(testTag)
+        )
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false }
+        ) {
+            if (allowClear) {
+                DropdownMenuItem(
+                    text = { Text("- (Tanpa Size)") },
+                    onClick = {
+                        onSelectSize("")
+                        expanded = false
+                    },
+                    modifier = Modifier.testTag("${testTag}_none")
+                )
+            }
+            GarmentSize.entries.forEach { sizeOption ->
+                val isSelected = normalized == sizeOption.label
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            text = sizeOption.label,
+                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                            color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                        )
+                    },
+                    trailingIcon = if (isSelected) {
+                        {
+                            Icon(
+                                imageVector = Icons.Rounded.Check,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    } else null,
+                    onClick = {
+                        onSelectSize(sizeOption.label)
+                        expanded = false
+                    },
+                    modifier = Modifier.testTag("${testTag}_${sizeOption.label}")
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun GudangSkuItemRowCard(
+    index: Int,
+    rowItem: StockMovementItemDraft,
+    availableSkus: List<String>,
+    canDelete: Boolean,
+    priceLabel: String,
+    totalRows: Int = 1,
+    onDelete: () -> Unit,
+    onUpdate: (StockMovementItemDraft) -> Unit
+) {
+    val isNewTopRow = index == 0 && totalRows > 1 &&
+        rowItem.sku.isEmpty() && rowItem.size.isEmpty() && rowItem.qtyText.isEmpty() && rowItem.priceText.isEmpty()
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = if (isNewTopRow) {
+            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.22f)
+        } else {
+            MaterialTheme.colorScheme.surfaceContainerLowest
+        },
+        border = BorderStroke(
+            width = if (isNewTopRow) 1.5.dp else 1.dp,
+            color = if (isNewTopRow) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+        ),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = "Item SKU #${index + 1}",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    if (isNewTopRow) {
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = MaterialTheme.colorScheme.secondaryContainer
+                        ) {
+                            Text(
+                                text = "Baru · #1",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                            )
+                        }
+                    }
+                }
+                if (canDelete) {
+                    IconButton(
+                        onClick = onDelete,
+                        modifier = Modifier.testTag("delete_row_$index")
+                    ) {
+                        Icon(
+                            Icons.Rounded.DeleteOutline,
+                            contentDescription = "Hapus baris SKU",
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.Top
+            ) {
+                OutlinedTextField(
+                    value = rowItem.sku,
+                    onValueChange = { raw ->
+                        onUpdate(rowItem.copy(sku = raw.take(80), includeCategoryMetadata = false))
+                    },
+                    label = { Text("SKU / Artikel *") },
+                    placeholder = { Text("Mis. KAO-001") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("row_${index}_sku_input")
+                )
+                GarmentSizeDropdown(
+                    selectedSize = rowItem.size,
+                    onSelectSize = { selectedSize ->
+                        onUpdate(rowItem.copy(size = selectedSize, includeCategoryMetadata = false))
+                    },
+                    label = "Size *",
+                    allowClear = false,
+                    modifier = Modifier.width(114.dp),
+                    testTag = "row_${index}_size_dropdown"
+                )
+            }
+
+            if (availableSkus.isNotEmpty()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    availableSkus.take(10).forEach { existingSku ->
+                        FilterChip(
+                            selected = rowItem.cleanSku.equals(existingSku, ignoreCase = true),
+                            onClick = {
+                                onUpdate(rowItem.copy(sku = existingSku, includeCategoryMetadata = false))
+                            },
+                            label = { Text(existingSku, maxLines = 1) }
+                        )
+                    }
+                }
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = rowItem.qtyText,
+                    onValueChange = { raw ->
+                        val filtered = raw.filter { c -> c.isDigit() }.take(7)
+                        onUpdate(rowItem.copy(qtyText = filtered, includeCategoryMetadata = false))
+                    },
+                    label = { Text("Qty (pcs) *") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    singleLine = true,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("row_${index}_qty_input")
+                )
+                OutlinedTextField(
+                    value = rowItem.priceText,
+                    onValueChange = { raw ->
+                        val filtered = raw.filter { c -> c.isDigit() }.take(12)
+                        onUpdate(rowItem.copy(priceText = filtered, includeCategoryMetadata = false))
+                    },
+                    label = { Text(priceLabel) },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    singleLine = true,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .weight(1.3f)
+                        .testTag("row_${index}_price_input")
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Subtotal Baris:",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    text = formatRupiah(rowItem.subtotal),
+                    style = MaterialTheme.typography.labelMedium.copy(fontFamily = JetBrainsMonoFamily),
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary
                 )
             }
         }
@@ -2857,9 +3387,11 @@ private fun ItemRowCard(
 @Composable
 private fun SuratJalanPreviewDialog(
     sjNumber: String,
+    sjNumbers: List<String> = listOf(sjNumber),
     dateKey: String,
     sourceStore: StoreOutlet?,
     destStore: StoreOutlet?,
+    destStores: List<StoreOutlet> = listOfNotNull(destStore),
     items: List<StockMovementItemDraft>,
     note: String,
     isSaving: Boolean,
@@ -2867,15 +3399,30 @@ private fun SuratJalanPreviewDialog(
     onDismiss: () -> Unit,
     onConfirmSave: () -> Unit
 ) {
+    val effectiveDestinations = if (destStores.isNotEmpty()) destStores else listOfNotNull(destStore)
+    val isMultiBranch = effectiveDestinations.size > 1
     val totalQty = items.sumOf { it.qty }
     val totalValue = items.sumOf { it.subtotal }
+    val grandQtyAll = totalQty * effectiveDestinations.size.coerceAtLeast(1).toLong()
+    val grandValAll = totalValue * effectiveDestinations.size.coerceAtLeast(1).toLong()
+    val sjRangeText = when {
+        sjNumbers.isEmpty() -> sjNumber
+        sjNumbers.size == 1 -> sjNumbers.first()
+        else -> "${sjNumbers.first()} s.d. ${sjNumbers.last()}"
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Icon(Icons.Rounded.ReceiptLong, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                Text(if (isGudangMode) "Pratinjau Surat Jalan Pengiriman" else "Pratinjau Surat Jalan Mutasi")
+                Text(
+                    when {
+                        isMultiBranch -> "Pratinjau Mutasi Serentak (${effectiveDestinations.size} Cabang)"
+                        isGudangMode -> "Pratinjau Surat Jalan Pengiriman"
+                        else -> "Pratinjau Surat Jalan Mutasi"
+                    }
+                )
             }
         },
         text = {
@@ -2891,29 +3438,49 @@ private fun SuratJalanPreviewDialog(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text("No. SJ: $sjNumber", style = MaterialTheme.typography.titleSmall.copy(fontFamily = JetBrainsMonoFamily), fontWeight = FontWeight.Bold)
+                        Text(
+                            text = if (isMultiBranch) "Rentang No. SJ: $sjRangeText" else "No. SJ: $sjRangeText",
+                            style = MaterialTheme.typography.titleSmall.copy(fontFamily = JetBrainsMonoFamily),
+                            fontWeight = FontWeight.Bold
+                        )
                         Text("Tanggal: ${formatDateDisplay(dateKey)}", style = MaterialTheme.typography.bodySmall)
                         HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
                         Text(
-                            text = "${if (isGudangMode) "Gudang Asal" else "Pengirim"}: ${sourceStore?.name.orEmpty()} (ID: ${sourceStore?.id.orEmpty()})",
+                            text = "${if (isGudangMode) "Gudang Asal" else "Pengirim"}: ${sourceStore?.name.orEmpty()}",
                             style = MaterialTheme.typography.bodySmall,
                             fontWeight = FontWeight.SemiBold
                         )
-                        Text(
-                            text = "Toko Tujuan: ${destStore?.name.orEmpty()} (ID: ${destStore?.id.orEmpty()})",
-                            style = MaterialTheme.typography.bodySmall,
-                            fontWeight = FontWeight.SemiBold
-                        )
+                        if (isMultiBranch) {
+                            Text(
+                                text = "Cabang Tujuan (${effectiveDestinations.size} toko):",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            effectiveDestinations.forEachIndexed { idx, store ->
+                                val storeSj = sjNumbers.getOrNull(idx).orEmpty()
+                                Text(
+                                    text = "• ${store.name} (${store.resolvedChannel.displayName})${if (storeSj.isNotBlank()) " · $storeSj" else ""}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        } else {
+                            Text(
+                                text = "Toko Tujuan: ${effectiveDestinations.firstOrNull()?.name.orEmpty()}",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
                     }
                 }
 
                 Text(
-                    text = if (isGudangMode) "Rincian Barang Pengiriman (${items.size} item):" else "Rincian Barang Mutasi (${items.size} item):",
+                    text = if (isMultiBranch) "Rincian Barang per Cabang (${items.size} item):" else if (isGudangMode) "Rincian Barang Pengiriman (${items.size} item):" else "Rincian Barang Mutasi (${items.size} item):",
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.Bold
                 )
 
-                PreviewItemsTable(items = items)
+                PreviewItemsTable(items = items, hideCategory = isGudangMode)
 
                 PreviewGrandTotalStrip(totalQty = totalQty, totalValue = totalValue)
 
@@ -2928,7 +3495,11 @@ private fun SuratJalanPreviewDialog(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
-                            text = "Notifikasi konfirmasi kiriman otomatis dikirim ke SPG ${destStore?.name.orEmpty()} saat disimpan.",
+                            text = if (isMultiBranch) {
+                                "Notifikasi konfirmasi kiriman otomatis dikirim serentak ke seluruh SPG dari ${effectiveDestinations.size} cabang tujuan."
+                            } else {
+                                "Notifikasi konfirmasi kiriman otomatis dikirim ke SPG ${effectiveDestinations.firstOrNull()?.name.orEmpty()} saat disimpan."
+                            },
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSecondaryContainer,
                             modifier = Modifier.padding(10.dp)
@@ -2953,7 +3524,8 @@ private fun SuratJalanPreviewDialog(
                                 items = items,
                                 note = note,
                                 leftSignatureLabel = if (isGudangMode) "Pengirim / Gudang HO" else "Pengirim / Gudang",
-                                rightSignatureLabel = "Penerima / Toko"
+                                rightSignatureLabel = "Penerima / Toko",
+                                hideCategory = isGudangMode
                             )
                         },
                         modifier = Modifier.testTag("print_preview_sj_button")
@@ -2971,7 +3543,8 @@ private fun SuratJalanPreviewDialog(
                                 sourceLabel = sourceStore?.name.orEmpty(),
                                 destLabel = destStore?.name.orEmpty(),
                                 items = items,
-                                note = note
+                                note = note,
+                                hideCategory = isGudangMode
                             )
                             val intent = Intent(Intent.ACTION_SEND).apply {
                                 type = "text/plain"
@@ -3018,8 +3591,8 @@ private fun SuratJalanReturPreviewDialog(
     dateKey: String,
     sourceStore: StoreOutlet,
     gudangHoStore: StoreOutlet,
-    returnKind: ReturnKind,
-    returnTypeLabelOverride: String? = null,
+    returnTypeLabel: String? = null,
+    hideCategory: Boolean = false,
     items: List<StockMovementItemDraft>,
     note: String,
     isSaving: Boolean,
@@ -3028,7 +3601,6 @@ private fun SuratJalanReturPreviewDialog(
 ) {
     val totalQty = items.sumOf { it.qty }
     val totalValue = items.sumOf { it.subtotal }
-    val resolvedReturnLabel = returnTypeLabelOverride ?: returnKind.label
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -3053,7 +3625,9 @@ private fun SuratJalanReturPreviewDialog(
                     Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text("No. SJ Retur: $sjNumber", style = MaterialTheme.typography.titleSmall.copy(fontFamily = JetBrainsMonoFamily), fontWeight = FontWeight.Bold)
                         Text("Tanggal: ${formatDateDisplay(dateKey)}", style = MaterialTheme.typography.bodySmall)
-                        Text("Jenis Retur: $resolvedReturnLabel", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.error)
+                        if (!hideCategory && !returnTypeLabel.isNullOrBlank()) {
+                            Text("Jenis Retur: $returnTypeLabel", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.error)
+                        }
                         HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
                         Text(
                             text = "Asal Toko: ${sourceStore.name} (ID: ${sourceStore.id})",
@@ -3074,7 +3648,7 @@ private fun SuratJalanReturPreviewDialog(
                     fontWeight = FontWeight.Bold
                 )
 
-                PreviewItemsTable(items = items)
+                PreviewItemsTable(items = items, hideCategory = hideCategory)
 
                 PreviewGrandTotalStrip(totalQty = totalQty, totalValue = totalValue)
 
@@ -3096,6 +3670,7 @@ private fun SuratJalanReturPreviewDialog(
                 }
 
                 val returCtx = LocalContext.current
+                val extraHdr = if (!hideCategory && !returnTypeLabel.isNullOrBlank()) "Jenis Retur: $returnTypeLabel" else ""
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
@@ -3111,9 +3686,10 @@ private fun SuratJalanReturPreviewDialog(
                                 destLabel = gudangHoStore.name,
                                 items = items,
                                 note = note,
-                                extraHeaderLine = "Jenis Retur: $resolvedReturnLabel",
+                                extraHeaderLine = extraHdr,
                                 leftSignatureLabel = "Pengirim / Toko",
-                                rightSignatureLabel = "Penerima / Gudang HO"
+                                rightSignatureLabel = "Penerima / Gudang HO",
+                                hideCategory = hideCategory
                             )
                         },
                         modifier = Modifier.testTag("print_preview_retur_sj_button")
@@ -3132,7 +3708,8 @@ private fun SuratJalanReturPreviewDialog(
                                 destLabel = gudangHoStore.name,
                                 items = items,
                                 note = note,
-                                extraHeaderLine = "Jenis Retur: $resolvedReturnLabel"
+                                extraHeaderLine = extraHdr,
+                                hideCategory = hideCategory
                             )
                             val intent = Intent(Intent.ACTION_SEND).apply {
                                 type = "text/plain"
@@ -3181,6 +3758,7 @@ private fun SupplierReceiptPreviewDialog(
     items: List<StockMovementItemDraft>,
     note: String,
     isSaving: Boolean,
+    hideCategory: Boolean = true,
     onDismiss: () -> Unit,
     onConfirmSave: () -> Unit
 ) {
@@ -3233,7 +3811,7 @@ private fun SupplierReceiptPreviewDialog(
                     fontWeight = FontWeight.Bold
                 )
 
-                PreviewItemsTable(items = items)
+                PreviewItemsTable(items = items, hideCategory = hideCategory)
 
                 PreviewGrandTotalStrip(totalQty = totalQty, totalValue = totalValue)
 
@@ -3259,7 +3837,8 @@ private fun SupplierReceiptPreviewDialog(
                                 note = note,
                                 extraHeaderLine = if (supplierDocRef.isNotBlank()) "Ref. SJ Pabrik: $supplierDocRef" else "",
                                 leftSignatureLabel = "Supplier / Ekspedisi",
-                                rightSignatureLabel = "Penerima / Gudang HO"
+                                rightSignatureLabel = "Penerima / Gudang HO",
+                                hideCategory = hideCategory
                             )
                         },
                         modifier = Modifier.testTag("print_preview_supplier_sj_button")
@@ -3278,7 +3857,8 @@ private fun SupplierReceiptPreviewDialog(
                                 destLabel = gudangHoStore.name,
                                 items = items,
                                 note = note,
-                                extraHeaderLine = if (supplierDocRef.isNotBlank()) "Ref. SJ Pabrik: $supplierDocRef" else ""
+                                extraHeaderLine = if (supplierDocRef.isNotBlank()) "Ref. SJ Pabrik: $supplierDocRef" else "",
+                                hideCategory = hideCategory
                             )
                             val intent = Intent(Intent.ACTION_SEND).apply {
                                 type = "text/plain"
@@ -3317,7 +3897,10 @@ private fun SupplierReceiptPreviewDialog(
 }
 
 @Composable
-private fun PreviewItemsTable(items: List<StockMovementItemDraft>) {
+private fun PreviewItemsTable(
+    items: List<StockMovementItemDraft>,
+    hideCategory: Boolean = false
+) {
     Surface(
         shape = RoundedCornerShape(10.dp),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
@@ -3325,9 +3908,20 @@ private fun PreviewItemsTable(items: List<StockMovementItemDraft>) {
     ) {
         Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             items.forEachIndexed { index, item ->
+                val sizeSuffix = item.cleanSize.takeIf { it.isNotBlank() }?.let { " · Size $it" }.orEmpty()
+                val itemTitle = when {
+                    item.cleanSku.isNotBlank() -> "${index + 1}. ${item.cleanSku}$sizeSuffix"
+                    hideCategory || !item.includeCategoryMetadata -> "${index + 1}. Item #${index + 1}$sizeSuffix"
+                    else -> "${index + 1}. ${item.category.label} · ${item.bucket.shortLabel}$sizeSuffix"
+                }
                 Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("${index + 1}. ${item.category.label} · ${item.bucket.shortLabel}", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold)
+                        Text(
+                            text = itemTitle,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.weight(1f).padding(end = 8.dp)
+                        )
                         Text("${formatNumber(item.qty)} pcs", style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily), fontWeight = FontWeight.Bold)
                     }
                     if (item.unitPrice > 0L || item.subtotal > 0L) {

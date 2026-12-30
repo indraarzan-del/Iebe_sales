@@ -36,7 +36,6 @@ import androidx.compose.material.icons.rounded.Inventory2
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.LocalShipping
 import androidx.compose.material.icons.rounded.Lock
-import androidx.compose.material.icons.rounded.NewReleases
 import androidx.compose.material.icons.rounded.ReceiptLong
 import androidx.compose.material.icons.rounded.ReportProblem
 import androidx.compose.material.icons.rounded.Search
@@ -111,6 +110,7 @@ import com.example.ui.components.PendingReturnApprovalBanner
 import com.example.ui.components.SavedSuratJalanPreviewDialog
 import com.example.ui.components.StockMovementSheet
 import com.example.ui.components.WarehouseDailyActivityCard
+import com.example.ui.components.WarehouseShippingRecapCard
 import com.example.ui.components.WarehouseSkuStatusTable
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.ThemeMode
@@ -122,6 +122,7 @@ private data class PendingStokAwalSave(
     val existingLabel: String,
     val dateKey: String,
     val sku: String,
+    val size: String,
     val productCategory: ProductCategory,
     val stockBucket: StockBucket,
     val qty: Long,
@@ -137,6 +138,7 @@ fun GudangHomeScreen(
     isSaving: Boolean,
     assignedStoreIds: List<String> = emptyList(),
     isRealOwner: Boolean = false,
+    canEditSavedReturns: Boolean = true,
     previewGudangMode: Boolean = false,
     onExitPreviewGudang: () -> Unit = {},
     onUpdateGudangInitialStock: (initialStock: Long, onDone: () -> Unit) -> Unit = { _, _ -> },
@@ -144,13 +146,17 @@ fun GudangHomeScreen(
         existingId: String?,
         dateKey: String,
         sku: String,
+        size: String,
         productCategory: ProductCategory,
         stockBucket: StockBucket,
         qty: Long,
         note: String,
         onDone: () -> Unit
-    ) -> Unit = { _, _, _, _, _, _, _, _ -> },
-    onEditStockMovement: (movementId: String, dateKey: String, qty: Long, unitPrice: Long, note: String, onDone: () -> Unit) -> Unit = { _, _, _, _, _, _ -> },
+    ) -> Unit = { _, _, _, _, _, _, _, _, _ -> },
+    onEditStockMovement: (movementId: String, dateKey: String, qty: Long, unitPrice: Long, note: String, stockBucket: StockBucket?, productCategory: ProductCategory?, onDone: () -> Unit) -> Unit = { _, _, _, _, _, _, _, _ -> },
+    onEditStockMovementWithSku: (movementId: String, dateKey: String, sku: String, size: String, qty: Long, unitPrice: Long, note: String, stockBucket: StockBucket?, productCategory: ProductCategory?, onDone: () -> Unit) -> Unit = { id, date, _, _, qty, price, note, bucket, cat, done ->
+        onEditStockMovement(id, date, qty, price, note, bucket, cat, done)
+    },
     onDeleteStockMovement: (String) -> Unit = {},
     onSaveStockMovement: (
         store: StoreOutlet,
@@ -173,6 +179,16 @@ fun GudangHomeScreen(
         note: String,
         onDone: () -> Unit
     ) -> Unit,
+    onSaveStockMovementsMultiStore: (
+        originStore: StoreOutlet,
+        destinationStores: List<StoreOutlet>,
+        type: MovementType,
+        dateKey: String,
+        items: List<StockMovementItemDraft>,
+        autoPairTransfer: Boolean,
+        extraNote: String,
+        onDone: () -> Unit
+    ) -> Unit = { _, _, _, _, _, _, _, _ -> },
     onSaveStore: (
         existingId: String?,
         channel: SalesChannel,
@@ -217,10 +233,8 @@ fun GudangHomeScreen(
         computeWarehouseSkuStatusRows(warehouseMovements, legacyInitialWarehouseStock)
     }
 
-    // Filter states for real-time per-periode / kategori / jenis / SKU breakdown
+    // Filter states for real-time per-periode & SKU breakdown
     var selectedMonthFilter by remember { mutableStateOf("") }
-    var selectedBucketFilter by remember { mutableStateOf(GudangBucketFilter.ALL) }
-    var selectedCategoryFilter by remember { mutableStateOf<ProductCategory?>(null) }
     var skuSearchQuery by remember { mutableStateOf("") }
 
     val availableMonthKeys = remember(warehouseMovements) {
@@ -236,23 +250,18 @@ fun GudangHomeScreen(
             .distinct()
             .sorted()
     }
-    val hasActiveFilter = selectedMonthFilter.isNotEmpty() ||
-        selectedBucketFilter != GudangBucketFilter.ALL ||
-        selectedCategoryFilter != null ||
-        skuSearchQuery.isNotBlank()
+    val hasActiveFilter = selectedMonthFilter.isNotEmpty() || skuSearchQuery.isNotBlank()
 
     val filteredWarehouseMovements = remember(
         warehouseMovements,
         selectedMonthFilter,
-        selectedBucketFilter,
-        selectedCategoryFilter,
         skuSearchQuery
     ) {
         filterWarehouseMovements(
             movements = warehouseMovements,
             monthPrefixFilter = selectedMonthFilter,
-            bucketFilter = selectedBucketFilter,
-            categoryFilter = selectedCategoryFilter,
+            bucketFilter = GudangBucketFilter.ALL,
+            categoryFilter = null,
             skuFilter = skuSearchQuery
         )
     }
@@ -262,8 +271,6 @@ fun GudangHomeScreen(
         warehouseSnapshot,
         warehouseMovements,
         selectedMonthFilter,
-        selectedBucketFilter,
-        selectedCategoryFilter,
         skuSearchQuery
     ) {
         if (!hasActiveFilter) {
@@ -273,8 +280,8 @@ fun GudangHomeScreen(
                 legacyInitialStock = legacyInitialWarehouseStock,
                 allWarehouseMovements = warehouseMovements,
                 monthPrefixFilter = selectedMonthFilter,
-                bucketFilter = selectedBucketFilter,
-                categoryFilter = selectedCategoryFilter,
+                bucketFilter = GudangBucketFilter.ALL,
+                categoryFilter = null,
                 skuFilter = skuSearchQuery
             )
         }
@@ -296,7 +303,6 @@ fun GudangHomeScreen(
     var showPendingConfirmationSheet by remember { mutableStateOf(false) }
     var stockMovementInitialStoreId by remember { mutableStateOf("") }
     var stockMovementInitialType by remember { mutableStateOf(MovementType.TRANSFER_OUT) }
-    var receiveNewMode by remember { mutableStateOf(false) }
     var previewSavedMovement by remember { mutableStateOf<StockMovement?>(null) }
     var showStokAwalDialog by remember { mutableStateOf(false) }
     var editingStokAwalTarget by remember { mutableStateOf<StockMovement?>(null) }
@@ -481,21 +487,20 @@ fun GudangHomeScreen(
                                     color = MaterialTheme.colorScheme.onSurface
                                 )
                                 Text(
-                                    text = "Kirim Barang (notif SPG), Terima Barang (konfirmasi SPG), Supplier & Retur (persetujuan SPV).",
+                                    text = "Kirim Barang ke Toko (notif SPG), Terima Barang dari Supplier, & Terima Retur dari Toko (persetujuan SPV).",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
                         }
 
-                        // Row 1 Actions: Kirim Barang ke Toko & Terima Baru
+                        // Row 1 Actions: Kirim Barang ke Toko & Terima Barang (Supplier)
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             Button(
                                 onClick = {
-                                    receiveNewMode = false
                                     stockMovementInitialStoreId = branchStores.firstOrNull()?.id ?: stores.firstOrNull()?.id.orEmpty()
                                     stockMovementInitialType = MovementType.TRANSFER_OUT
                                     showStockMovementSheet = true
@@ -524,9 +529,8 @@ fun GudangHomeScreen(
 
                             Button(
                                 onClick = {
-                                    receiveNewMode = true
                                     stockMovementInitialStoreId = stores.firstOrNull()?.id.orEmpty()
-                                    stockMovementInitialType = MovementType.IN_NEW
+                                    stockMovementInitialType = MovementType.IN_REGULAR
                                     showStockMovementSheet = true
                                 },
                                 enabled = !isSaving,
@@ -538,10 +542,10 @@ fun GudangHomeScreen(
                                 modifier = Modifier
                                     .weight(1f)
                                     .height(50.dp)
-                                    .testTag("gudang_receive_new_button")
+                                    .testTag("gudang_receive_supplier_button")
                             ) {
                                 Icon(
-                                    imageVector = Icons.Rounded.NewReleases,
+                                    imageVector = Icons.Rounded.AddCircleOutline,
                                     contentDescription = null,
                                     modifier = Modifier.size(18.dp)
                                 )
@@ -556,60 +560,31 @@ fun GudangHomeScreen(
                             }
                         }
 
-                        // Row 2 Actions: Terima dari Supplier & Terima Retur
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        // Row 2 Action: Terima Retur dari Toko
+                        OutlinedButton(
+                            onClick = {
+                                stockMovementInitialStoreId = branchStores.firstOrNull()?.id ?: stores.firstOrNull()?.id.orEmpty()
+                                stockMovementInitialType = MovementType.OUT_RETURN
+                                showStockMovementSheet = true
+                            },
+                            enabled = branchStores.isNotEmpty() && !isSaving,
+                            shape = RoundedCornerShape(14.dp),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                contentColor = MaterialTheme.colorScheme.error
+                            ),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.55f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("gudang_receive_return_button")
                         ) {
-                            OutlinedButton(
-                                onClick = {
-                                    receiveNewMode = false
-                                    stockMovementInitialStoreId = stores.firstOrNull()?.id.orEmpty()
-                                    stockMovementInitialType = MovementType.IN_NEW
-                                    showStockMovementSheet = true
-                                },
-                                enabled = !isSaving,
-                                shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(48.dp)
-                                    .testTag("gudang_receive_supplier_button")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.AddCircleOutline,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Terima Supplier", maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
-                            }
-
-                            OutlinedButton(
-                                onClick = {
-                                    receiveNewMode = false
-                                    stockMovementInitialStoreId = branchStores.firstOrNull()?.id ?: stores.firstOrNull()?.id.orEmpty()
-                                    stockMovementInitialType = MovementType.RETURN_OLD
-                                    showStockMovementSheet = true
-                                },
-                                enabled = branchStores.isNotEmpty() && !isSaving,
-                                shape = RoundedCornerShape(14.dp),
-                                colors = ButtonDefaults.outlinedButtonColors(
-                                    contentColor = MaterialTheme.colorScheme.error
-                                ),
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.55f)),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(48.dp)
-                                    .testTag("gudang_receive_return_button")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Rounded.Undo,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Terima Retur", maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
-                            }
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.Undo,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Terima Retur (dari Toko)", maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
                         }
 
                         // Input / Atur Stok Awal Gudang (Accessible to Admin & Gudang)
@@ -831,6 +806,14 @@ fun GudangHomeScreen(
                 }
             }
 
+            // Rekapitulasi Pengiriman Bulanan (Khususnya Desember + Ekspor CSV & Excel)
+            item {
+                WarehouseShippingRecapCard(
+                    movements = warehouseMovements,
+                    stores = branchStores
+                )
+            }
+
             // Live Filter Section: Periode, Jenis, Kategori, & SKU
             item {
                 Surface(
@@ -857,8 +840,6 @@ fun GudangHomeScreen(
                                 TextButton(
                                     onClick = {
                                         selectedMonthFilter = ""
-                                        selectedBucketFilter = GudangBucketFilter.ALL
-                                        selectedCategoryFilter = null
                                         skuSearchQuery = ""
                                     },
                                     modifier = Modifier.testTag("gudang_reset_filter_button")
@@ -888,31 +869,6 @@ fun GudangHomeScreen(
                                     onClick = { selectedMonthFilter = if (selectedMonthFilter == ym) "" else ym },
                                     label = { Text("${monthFullName(m)} $y") },
                                     modifier = Modifier.testTag("filter_period_$ym")
-                                )
-                            }
-                        }
-
-                        // Bucket + Category chips
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            GudangBucketFilter.entries.forEach { bFilter ->
-                                FilterChip(
-                                    selected = selectedBucketFilter == bFilter,
-                                    onClick = { selectedBucketFilter = bFilter },
-                                    label = { Text(bFilter.label) },
-                                    modifier = Modifier.testTag("filter_bucket_${bFilter.name}")
-                                )
-                            }
-                            ProductCategory.entries.forEach { cat ->
-                                FilterChip(
-                                    selected = selectedCategoryFilter == cat,
-                                    onClick = {
-                                        selectedCategoryFilter = if (selectedCategoryFilter == cat) null else cat
-                                    },
-                                    label = { Text(cat.label) },
-                                    modifier = Modifier.testTag("filter_cat_${cat.name}")
                                 )
                             }
                         }
@@ -1201,7 +1157,7 @@ fun GudangHomeScreen(
                                         OutlinedButton(
                                             onClick = {
                                                 stockMovementInitialStoreId = store.id
-                                                stockMovementInitialType = MovementType.RETURN_OLD
+                                                stockMovementInitialType = MovementType.OUT_RETURN
                                                 showStockMovementSheet = true
                                             },
                                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
@@ -1266,17 +1222,9 @@ fun GudangHomeScreen(
                     val isTransferOut = mov.resolvedType == MovementType.TRANSFER_OUT
 
                     val opTitle = when {
-                        isStokAwal -> "Stok Awal Gudang${if (mov.sku.isNotBlank()) " · ${mov.sku}" else ""}"
+                        isStokAwal -> "Stok Awal Gudang${if (mov.sku.isNotBlank()) " · ${mov.sku}" else ""}${if (mov.resolvedSizeLabel.isNotBlank()) " (${mov.resolvedSizeLabel})" else ""}"
                         isTransferOut -> "Kirim ke Toko · ${mov.counterpartStoreName.ifBlank { mov.storeName }}"
-                        isReturn -> {
-                            val retLabel = when {
-                                mov.productCategory == ProductCategory.SP.name -> "SP"
-                                mov.resolvedType == MovementType.RETURN_NEW ||
-                                    (mov.resolvedType == MovementType.OUT_RETURN && mov.resolvedBucket == StockBucket.NEW) -> "Barang Baru"
-                                else -> "Barang Lama"
-                            }
-                            "Retur ke HO ($retLabel) · dari ${mov.storeName}"
-                        }
+                        isReturn -> "Retur ke HO · dari ${mov.storeName}"
                         isSupplier -> "Terima dari Supplier · ${mov.counterpartStoreName.ifBlank { "Pabrik/Supplier" }}"
                         else -> "${mov.resolvedType.label} · ${mov.storeName}"
                     }
@@ -1329,8 +1277,7 @@ fun GudangHomeScreen(
                                 val detailParts = buildList {
                                     add(formatDateDisplay(mov.dateKey))
                                     if (mov.sku.isNotBlank() && !isStokAwal) add("SKU: ${mov.sku}")
-                                    if (mov.productCategory.isNotBlank()) add(mov.resolvedCategory.label)
-                                    add(mov.resolvedBucket.shortLabel)
+                                    if (mov.resolvedSizeLabel.isNotBlank() && !isStokAwal) add("Size: ${mov.resolvedSizeLabel}")
                                     if (displaySj.isNotBlank()) add(displaySj)
                                     if (mov.subtotal > 0L) add(formatRupiah(mov.subtotal))
                                 }
@@ -1396,7 +1343,9 @@ fun GudangHomeScreen(
                                         modifier = Modifier.size(18.dp)
                                     )
                                 }
-                                if (isRealOwner || isStokAwal) {
+                                val canEditMov = isRealOwner || isStokAwal ||
+                                    (canEditSavedReturns && mov.resolvedType.isReturnType)
+                                if (canEditMov) {
                                     IconButton(
                                         onClick = {
                                             if (isStokAwal) {
@@ -1411,7 +1360,7 @@ fun GudangHomeScreen(
                                     ) {
                                         Icon(
                                             imageVector = Icons.Rounded.Edit,
-                                            contentDescription = "Ubah transaksi gudang",
+                                            contentDescription = if (mov.resolvedType.isReturnType) "Ubah data retur tersimpan" else "Ubah transaksi gudang",
                                             tint = MaterialTheme.colorScheme.primary,
                                             modifier = Modifier.size(18.dp)
                                         )
@@ -1480,8 +1429,8 @@ fun GudangHomeScreen(
                 editingStokAwalTarget = null
                 showLegacyInitialStockDialog = true
             },
-            onSaveConfirmed = { targetId, dateKey, sku, category, bucket, qty, note ->
-                onSaveGudangStokAwal(targetId, dateKey, sku, category, bucket, qty, note) {
+            onSaveConfirmed = { targetId, dateKey, sku, size, category, bucket, qty, note ->
+                onSaveGudangStokAwal(targetId, dateKey, sku, size, category, bucket, qty, note) {
                     showStokAwalDialog = false
                     editingStokAwalTarget = null
                 }
@@ -1577,6 +1526,9 @@ fun GudangHomeScreen(
     }
 
     editMovementTarget?.let { mov ->
+        val isReturnEdit = mov.resolvedType.isReturnType
+        var editSkuText by remember(mov.id) { mutableStateOf(mov.sku) }
+        var editSize by remember(mov.id) { mutableStateOf(mov.resolvedSizeLabel) }
         var editQtyText by remember(mov.id) { mutableStateOf(mov.qty.toString()) }
         var editPriceText by remember(mov.id) { mutableStateOf(if (mov.unitPrice > 0L) mov.unitPrice.toString() else "") }
         var editDateKey by remember(mov.id) { mutableStateOf(mov.dateKey) }
@@ -1585,14 +1537,40 @@ fun GudangHomeScreen(
         val parsedPrice = parseLongInput(editPriceText, 100_000_000_000L)
         AlertDialog(
             onDismissRequest = { editMovementTarget = null },
-            title = { Text("Ubah Transaksi Gudang") },
+            title = { Text(if (isReturnEdit) "Ubah Data Retur Tersimpan" else "Ubah Transaksi Gudang") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
                     Text(
                         text = "${mov.resolvedType.label} · ${mov.counterpartStoreName.ifBlank { mov.storeName }}",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.Top
+                    ) {
+                        OutlinedTextField(
+                            value = editSkuText,
+                            onValueChange = { editSkuText = it.take(80) },
+                            label = { Text("SKU / Artikel") },
+                            placeholder = { Text("Mis. KAO-001") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.weight(1f).testTag("gudang_edit_movement_sku_input")
+                        )
+                        com.example.ui.components.GarmentSizeDropdown(
+                            selectedSize = editSize,
+                            onSelectSize = { editSize = it },
+                            label = "Size",
+                            allowClear = true,
+                            modifier = Modifier.width(114.dp),
+                            testTag = "gudang_edit_movement_size_dropdown"
+                        )
+                    }
                     OutlinedTextField(
                         value = editQtyText,
                         onValueChange = { editQtyText = it.filter { c -> c.isDigit() }.take(7) },
@@ -1600,7 +1578,7 @@ fun GudangHomeScreen(
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         singleLine = true,
                         shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier.fillMaxWidth().testTag("gudang_edit_movement_qty_input")
                     )
                     OutlinedTextField(
                         value = editDateKey,
@@ -1608,7 +1586,7 @@ fun GudangHomeScreen(
                         label = { Text("Tanggal (YYYY-MM-DD)") },
                         singleLine = true,
                         shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier.fillMaxWidth().testTag("gudang_edit_movement_date_input")
                     )
                     OutlinedTextField(
                         value = editPriceText,
@@ -1617,7 +1595,7 @@ fun GudangHomeScreen(
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         singleLine = true,
                         shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier.fillMaxWidth().testTag("gudang_edit_movement_price_input")
                     )
                     OutlinedTextField(
                         value = editNoteText,
@@ -1625,18 +1603,29 @@ fun GudangHomeScreen(
                         label = { Text("No. SJ & Catatan") },
                         singleLine = true,
                         shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier.fillMaxWidth().testTag("gudang_edit_movement_note_input")
                     )
                 }
             },
             confirmButton = {
                 Button(
                     onClick = {
-                        onEditStockMovement(mov.id, editDateKey, parsedQty, parsedPrice, editNoteText) {
+                        onEditStockMovementWithSku(
+                            mov.id,
+                            editDateKey,
+                            editSkuText.trim(),
+                            editSize,
+                            parsedQty,
+                            parsedPrice,
+                            editNoteText,
+                            null,
+                            null
+                        ) {
                             editMovementTarget = null
                         }
                     },
-                    enabled = !isSaving && parsedQty > 0L && editDateKey.matches(Regex("^\\d{4}-\\d{2}-\\d{2}$"))
+                    enabled = !isSaving && parsedQty > 0L && editDateKey.matches(Regex("^\\d{4}-\\d{2}-\\d{2}$")),
+                    modifier = Modifier.testTag("gudang_confirm_edit_movement_button")
                 ) {
                     Text(if (isSaving) "Menyimpan..." else "Simpan & Hitung Ulang")
                 }
@@ -1668,15 +1657,22 @@ fun GudangHomeScreen(
                     showStockMovementSheet = false
                 }
             },
+            onSaveStockMovementsMultiStore = { origin, destinations, type, dateKey, items, autoPair, extraNote, onDone ->
+                onSaveStockMovementsMultiStore(origin, destinations, type, dateKey, items, autoPair, extraNote) {
+                    onDone()
+                    showStockMovementSheet = false
+                }
+            },
             onSaveStore = onSaveStore,
             onDeleteMovement = onDeleteStockMovement,
-            onEditMovement = if (isRealOwner) onEditStockMovement else null,
+            onEditMovement = if (isRealOwner || canEditSavedReturns) onEditStockMovement else null,
+            onEditMovementWithSku = if (isRealOwner || canEditSavedReturns) onEditStockMovementWithSku else null,
             availableWarehouseStock = warehouseSnapshot.currentStock,
             runningBalances = runningBalances,
             isOwner = isRealOwner,
+            canEditSavedReturns = isRealOwner || canEditSavedReturns,
             restrictToCurrentMonth2026 = false,
-            isGudangMode = true,
-            preferNewProductSupplier = receiveNewMode
+            isGudangMode = true
         )
     }
 
@@ -1706,6 +1702,7 @@ private fun GudangStokAwalDialog(
         existingId: String?,
         dateKey: String,
         sku: String,
+        size: String,
         productCategory: ProductCategory,
         stockBucket: StockBucket,
         qty: Long,
@@ -1716,6 +1713,7 @@ private fun GudangStokAwalDialog(
         mutableStateOf(editingTarget?.dateKey?.ifBlank { todayDateKey() } ?: todayDateKey())
     }
     var skuText by remember(editingTarget?.id) { mutableStateOf(editingTarget?.sku.orEmpty()) }
+    var sizeText by remember(editingTarget?.id) { mutableStateOf(editingTarget?.resolvedSizeLabel.orEmpty()) }
     var selectedCategory by remember(editingTarget?.id) {
         mutableStateOf(editingTarget?.resolvedCategory ?: ProductCategory.COUNTER)
     }
@@ -1761,7 +1759,7 @@ private fun GudangStokAwalDialog(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text(
-                    text = "Catat saldo awal per tanggal cutoff, SKU/produk, & kategori. Nilai 0 diperbolehkan; angka negatif ditolak.",
+                    text = "Catat saldo awal per tanggal cutoff & SKU/artikel. Nilai 0 diperbolehkan; angka negatif ditolak.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -1812,16 +1810,30 @@ private fun GudangStokAwalDialog(
                     }
                 }
 
-                // SKU / Produk
-                OutlinedTextField(
-                    value = skuText,
-                    onValueChange = { skuText = it.take(80) },
-                    label = { Text("SKU / Nama Produk (Opsional)") },
-                    placeholder = { Text("Mis. SKU-001 / Kaos Polos") },
-                    singleLine = true,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth().testTag("stok_awal_sku_input")
-                )
+                // SKU / Produk + Varian Size
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.Top
+                ) {
+                    OutlinedTextField(
+                        value = skuText,
+                        onValueChange = { skuText = it.take(80) },
+                        label = { Text("SKU / Artikel (Opsional)") },
+                        placeholder = { Text("Mis. SKU-001") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.weight(1f).testTag("stok_awal_sku_input")
+                    )
+                    com.example.ui.components.GarmentSizeDropdown(
+                        selectedSize = sizeText,
+                        onSelectSize = { sizeText = it },
+                        label = "Size",
+                        allowClear = true,
+                        modifier = Modifier.width(114.dp),
+                        testTag = "stok_awal_size_dropdown"
+                    )
+                }
 
                 if (availableSkus.isNotEmpty()) {
                     Row(
@@ -1838,41 +1850,6 @@ private fun GudangStokAwalDialog(
                     }
                 }
 
-                // Kategori
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("Kategori Produk", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        ProductCategory.entries.forEach { cat ->
-                            FilterChip(
-                                selected = selectedCategory == cat,
-                                onClick = {
-                                    selectedCategory = cat
-                                    selectedBucket = cat.defaultStockBucket
-                                },
-                                label = { Text(cat.label) },
-                                modifier = Modifier.testTag("stok_awal_cat_${cat.name}")
-                            )
-                        }
-                    }
-                }
-
-                // Jenis Stok (Reguler / New Produk Baru)
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("Jenis Stok *", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        StockBucket.entries.forEach { bkt ->
-                            FilterChip(
-                                selected = selectedBucket == bkt,
-                                onClick = { selectedBucket = bkt },
-                                label = { Text(bkt.label) },
-                                modifier = Modifier.testTag("stok_awal_bucket_${bkt.name}")
-                            )
-                        }
-                    }
-                }
 
                 // Qty Stok Awal (>= 0)
                 OutlinedTextField(
@@ -1925,10 +1902,11 @@ private fun GudangStokAwalDialog(
             Button(
                 onClick = {
                     val cleanSku = skuText.trim()
+                    val cleanSize = com.example.data.GarmentSize.normalize(sizeText)
                     val matchingExisting = editingTarget ?: existingStokAwalMovements.firstOrNull { existing ->
                         existing.dateKey == dateKey &&
-                            existing.resolvedBucket == selectedBucket &&
-                            existing.sku.trim().equals(cleanSku, ignoreCase = true)
+                            existing.sku.trim().equals(cleanSku, ignoreCase = true) &&
+                            existing.resolvedSizeLabel.equals(cleanSize, ignoreCase = true)
                     }
                     if (matchingExisting != null) {
                         pendingOverwriteConfirm = PendingStokAwalSave(
@@ -1937,10 +1915,11 @@ private fun GudangStokAwalDialog(
                             existingLabel = buildString {
                                 append(formatDateDisplay(matchingExisting.dateKey))
                                 if (matchingExisting.sku.isNotBlank()) append(" · ${matchingExisting.sku}")
-                                append(" · ${matchingExisting.resolvedBucket.shortLabel}")
+                                if (matchingExisting.resolvedSizeLabel.isNotBlank()) append(" (${matchingExisting.resolvedSizeLabel})")
                             },
                             dateKey = dateKey,
                             sku = cleanSku,
+                            size = cleanSize,
                             productCategory = selectedCategory,
                             stockBucket = selectedBucket,
                             qty = parsedQty,
@@ -1951,6 +1930,7 @@ private fun GudangStokAwalDialog(
                             null,
                             dateKey,
                             cleanSku,
+                            cleanSize,
                             selectedCategory,
                             selectedBucket,
                             parsedQty,
@@ -2014,6 +1994,7 @@ private fun GudangStokAwalDialog(
                             pending.conflictId,
                             pending.dateKey,
                             pending.sku,
+                            pending.size,
                             pending.productCategory,
                             pending.stockBucket,
                             pending.qty,

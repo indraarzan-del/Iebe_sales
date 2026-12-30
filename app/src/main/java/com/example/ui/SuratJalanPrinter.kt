@@ -36,7 +36,8 @@ fun buildSuratJalanPrintHtml(
     note: String = "",
     extraHeaderLine: String = "",
     leftSignatureLabel: String = "Pengirim / Gudang",
-    rightSignatureLabel: String = "Penerima / Toko"
+    rightSignatureLabel: String = "Penerima / Toko",
+    hideCategory: Boolean = false
 ): String {
     val safeTitle = escapeHtmlText(title)
     val safeSj = escapeHtmlText(sjNumber.ifBlank { "-" })
@@ -47,20 +48,38 @@ fun buildSuratJalanPrintHtml(
     val safeExtra = escapeHtmlText(extraHeaderLine.trim())
     val safeLeftSig = escapeHtmlText(leftSignatureLabel)
     val safeRightSig = escapeHtmlText(rightSignatureLabel)
+    val skuMode = hideCategory || items.any {
+        it.cleanSku.isNotBlank() || it.cleanSize.isNotBlank() || !it.includeCategoryMetadata
+    }
 
     val rowsHtml = items.mapIndexed { idx, item ->
         val priceText = if (item.unitPrice > 0L) formatRupiah(item.unitPrice) else "-"
         val subText = if (item.subtotal > 0L) formatRupiah(item.subtotal) else "-"
-        """
-        <tr>
-          <td class="c">${idx + 1}</td>
-          <td>${escapeHtmlText(item.category.label)}</td>
-          <td class="c">${escapeHtmlText(item.bucket.shortLabel)}</td>
-          <td class="r"><strong>${escapeHtmlText(formatNumber(item.qty))}</strong></td>
-          <td class="r">${escapeHtmlText(priceText)}</td>
-          <td class="r">${escapeHtmlText(subText)}</td>
-        </tr>
-        """.trimIndent()
+        if (skuMode) {
+            val skuLabel = item.cleanSku.ifBlank { "Item #${idx + 1}" }
+            val sizeLabel = item.cleanSize.ifBlank { "-" }
+            """
+            <tr>
+              <td class="c">${idx + 1}</td>
+              <td>${escapeHtmlText(skuLabel)}</td>
+              <td class="c"><strong>${escapeHtmlText(sizeLabel)}</strong></td>
+              <td class="r"><strong>${escapeHtmlText(formatNumber(item.qty))}</strong></td>
+              <td class="r">${escapeHtmlText(priceText)}</td>
+              <td class="r">${escapeHtmlText(subText)}</td>
+            </tr>
+            """.trimIndent()
+        } else {
+            """
+            <tr>
+              <td class="c">${idx + 1}</td>
+              <td>${escapeHtmlText(item.category.label)}</td>
+              <td class="c">${escapeHtmlText(item.bucket.shortLabel)}</td>
+              <td class="r"><strong>${escapeHtmlText(formatNumber(item.qty))}</strong></td>
+              <td class="r">${escapeHtmlText(priceText)}</td>
+              <td class="r">${escapeHtmlText(subText)}</td>
+            </tr>
+            """.trimIndent()
+        }
     }.joinToString("\n")
 
     val totalQty = items.sumOf { it.qty }
@@ -112,8 +131,7 @@ fun buildSuratJalanPrintHtml(
         <thead>
           <tr>
             <th class="c" style="width:32px;">No</th>
-            <th>Kategori / Barang</th>
-            <th class="c" style="width:64px;">Jenis</th>
+            ${if (skuMode) "<th>SKU / Artikel</th><th class=\"c\" style=\"width:52px;\">Size</th>" else "<th>Kategori / Barang</th><th class=\"c\" style=\"width:64px;\">Jenis</th>"}
             <th class="r" style="width:68px;">Qty (pcs)</th>
             <th class="r" style="width:100px;">Harga Satuan</th>
             <th class="r" style="width:110px;">Subtotal</th>
@@ -159,7 +177,8 @@ fun printSuratJalan(
     note: String = "",
     extraHeaderLine: String = "",
     leftSignatureLabel: String = "Pengirim / Gudang",
-    rightSignatureLabel: String = "Penerima / Toko"
+    rightSignatureLabel: String = "Penerima / Toko",
+    hideCategory: Boolean = false
 ) {
     val html = buildSuratJalanPrintHtml(
         title = title,
@@ -171,7 +190,8 @@ fun printSuratJalan(
         note = note,
         extraHeaderLine = extraHeaderLine,
         leftSignatureLabel = leftSignatureLabel,
-        rightSignatureLabel = rightSignatureLabel
+        rightSignatureLabel = rightSignatureLabel,
+        hideCategory = hideCategory
     )
     val webView = WebView(context).apply {
         settings.javaScriptEnabled = false

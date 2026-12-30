@@ -143,6 +143,7 @@ fun SheetScreen(
         onDone: () -> Unit
     ) -> Unit = { _, _, _, _, _, _, _, _ -> },
     onDeleteStockMovement: (String) -> Unit = {},
+    onEditStockMovement: ((movementId: String, dateKey: String, qty: Long, unitPrice: Long, note: String, stockBucket: StockBucket?, productCategory: ProductCategory?, onDone: () -> Unit) -> Unit)? = null,
     isOwner: Boolean = true,
     isReadOnly: Boolean = false
 ) {
@@ -335,7 +336,9 @@ fun SheetScreen(
                     onSaveStore = onSaveStore,
                     onSaveStockMovement = onSaveStockMovement,
                     onSaveStockMovementsBatch = onSaveStockMovementsBatch,
-                    onDeleteStockMovement = onDeleteStockMovement
+                    onDeleteStockMovement = onDeleteStockMovement,
+                    onEditStockMovement = onEditStockMovement,
+                    canEditSavedReturns = isOwner
                 )
             } else {
                 // Channel Switcher

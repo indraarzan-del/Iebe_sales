@@ -1119,6 +1119,409 @@ class ExampleUnitTest {
         )
         assertEquals(17L, whDaily.returHoQty)
     }
+
+    @Test
+    fun workspaceSession_enforcesReturnEditAndDiscountConfigAuthorization() {
+        assertEquals(com.example.data.AccessRole.SPV, com.example.data.AccessRole.fromRaw("spv"))
+        assertEquals(com.example.data.AccessRole.GUDANG, com.example.data.AccessRole.fromRaw("GUDANG"))
+        assertEquals(com.example.data.AccessRole.SPG, com.example.data.AccessRole.fromRaw("unknown"))
+
+        val owner = com.example.data.WorkspaceSession(role = com.example.data.WorkspaceRole.OWNER)
+        assertTrue(owner.canEditSavedReturns)
+        assertTrue(owner.canConfigureDiscounts)
+        assertTrue(owner.canApproveReturns)
+
+        val spvLocked = com.example.data.WorkspaceSession(
+            role = com.example.data.WorkspaceRole.SPV,
+            assignedStoreIds = listOf("R100")
+        )
+        assertTrue(spvLocked.isSalesMember)
+        assertTrue(spvLocked.isStoreLocked)
+        assertTrue(spvLocked.canEditSavedReturns)
+        assertTrue(spvLocked.canConfigureDiscounts)
+        assertTrue(spvLocked.canApproveReturns)
+        assertTrue(spvLocked.canAccessStore("R100"))
+        assertFalse(spvLocked.canAccessStore("R200"))
+
+        val gudang = com.example.data.WorkspaceSession(
+            role = com.example.data.WorkspaceRole.GUDANG,
+            assignedStoreIds = listOf("R100")
+        )
+        assertFalse(gudang.isSalesMember)
+        assertTrue(gudang.canEditSavedReturns)
+        assertFalse(gudang.canConfigureDiscounts)
+        assertFalse(gudang.canApproveReturns)
+        assertTrue(gudang.canAccessStore("HO"))
+        assertTrue(gudang.canAccessStore("R100"))
+        assertFalse(gudang.canAccessStore("R200"))
+
+        val spg = com.example.data.WorkspaceSession(role = com.example.data.WorkspaceRole.SPG)
+        assertTrue(spg.isSalesMember)
+        assertFalse(spg.canEditSavedReturns)
+        assertFalse(spg.canConfigureDiscounts)
+        assertFalse(spg.canApproveReturns)
+
+        val unauth = com.example.data.WorkspaceSession(role = com.example.data.WorkspaceRole.UNAUTHORIZED)
+        assertFalse(unauth.canEditSavedReturns)
+        assertFalse(unauth.canConfigureDiscounts)
+        assertFalse(unauth.canApproveReturns)
+        assertFalse(unauth.canAccessStore("R100"))
+    }
+
+    @Test
+    fun discountScheme_computesTieredAndCustomMathAndResolvesDefaults() {
+        assertEquals("Normal", com.example.data.formatDiscountLabel(0, 0))
+        assertEquals("25%", com.example.data.formatDiscountLabel(25, 0))
+        assertEquals("40+15%", com.example.data.formatDiscountLabel(40, 15))
+
+        val tiered = com.example.data.DiscountScheme(
+            id = "promo_40_15",
+            label = "Promo 40+15%",
+            firstPct = 40,
+            secondPct = 15,
+            active = true,
+            sortOrder = 2
+        )
+        assertEquals(49.0, tiered.effectivePercent(), 0.01)
+        assertEquals(102_000L, tiered.netAmount(200_000L))
+        assertEquals(98_000L, tiered.discountAmount(200_000L))
+        assertEquals("Promo 40+15%", tiered.storedLabel)
+
+        val normal = com.example.data.DiscountScheme(
+            id = "normal",
+            label = "Normal",
+            firstPct = 0,
+            secondPct = 0,
+            active = true,
+            sortOrder = 0
+        )
+        assertEquals("", normal.storedLabel)
+
+        val defaults = com.example.data.resolveDiscountSchemes(emptyList(), userId = "owner_1")
+        assertEquals(7, defaults.size)
+        assertEquals("Normal", defaults.first().label)
+        assertEquals("50+20%", defaults.last().label)
+
+        val customList = listOf(
+            tiered,
+            normal.copy(active = false),
+            com.example.data.DiscountScheme(id = "d15", label = "15%", firstPct = 15, active = true, sortOrder = 1)
+        )
+        val activeOnly = com.example.data.activeDiscountSchemes(customList)
+        assertEquals(listOf("d15", "promo_40_15"), activeOnly.map { it.id })
+
+        val draft = com.example.data.DailySaleItemDraft(
+            category = ProductCategory.NEW_PRODUCT,
+            bucket = StockBucket.NEW,
+            discountScheme = tiered,
+            qtyText = "2",
+            priceText = "100000"
+        )
+        assertEquals(200_000L, draft.subtotal)
+        assertEquals(98_000L, draft.discountAmount)
+        assertEquals(102_000L, draft.netTotal)
+        assertEquals("Promo 40+15%", draft.resolvedScheme.storedLabel)
+    }
+
+    @Test
+    fun warehouseMonthlyShippingRecap_aggregatesTotalsStoresDecemberAndExportsCsvExcel() {
+        val stores = listOf(
+            StoreOutlet(id = "R100", name = "Ramayana Bekasi", channel = SalesChannel.RAMAYANA.name, active = true),
+            StoreOutlet(id = "M200", name = "Matahari Depok", channel = SalesChannel.MATAHARI.name, active = true)
+        )
+        val movements = listOf(
+            StockMovement(
+                id = "m1",
+                storeId = "HO",
+                storeName = "Gudang HO",
+                dateKey = "2026-12-05",
+                year = 2026,
+                monthIndex = 12,
+                type = MovementType.TRANSFER_OUT.name,
+                qty = 50,
+                unitPrice = 100_000,
+                subtotal = 5_000_000,
+                counterpartStoreId = "R100",
+                counterpartStoreName = "Ramayana Bekasi",
+                referenceNo = "SJ-PB-2612-001",
+                status = MovementStatus.CONFIRMED.name
+            ),
+            StockMovement(
+                id = "m2",
+                storeId = "HO",
+                storeName = "Gudang HO",
+                dateKey = "2026-12-10",
+                year = 2026,
+                monthIndex = 12,
+                type = MovementType.TRANSFER_OUT.name,
+                qty = 30,
+                unitPrice = 100_000,
+                subtotal = 3_000_000,
+                counterpartStoreId = "R100",
+                counterpartStoreName = "Ramayana Bekasi",
+                referenceNo = "SJ-PB-2612-002",
+                status = MovementStatus.CONFIRMED.name
+            ),
+            StockMovement(
+                id = "m3",
+                storeId = "HO",
+                storeName = "Gudang HO",
+                dateKey = "2026-12-12",
+                year = 2026,
+                monthIndex = 12,
+                type = MovementType.TRANSFER_OUT.name,
+                qty = 40,
+                unitPrice = 50_000,
+                subtotal = 2_000_000,
+                counterpartStoreId = "M200",
+                counterpartStoreName = "Matahari Depok",
+                referenceNo = "SJ-PB-2612-003",
+                status = MovementStatus.CONFIRMED.name,
+                note = "SJ-PB-2612-003 · =SUM(A1)"
+            ),
+            // Rejected shipment must be excluded
+            StockMovement(
+                id = "m4",
+                storeId = "HO",
+                storeName = "Gudang HO",
+                dateKey = "2026-12-15",
+                year = 2026,
+                monthIndex = 12,
+                type = MovementType.TRANSFER_OUT.name,
+                qty = 999,
+                counterpartStoreId = "M200",
+                counterpartStoreName = "Matahari Depok",
+                referenceNo = "SJ-PB-2612-004",
+                status = MovementStatus.REJECTED.name
+            ),
+            // November shipment
+            StockMovement(
+                id = "m5",
+                storeId = "HO",
+                storeName = "Gudang HO",
+                dateKey = "2026-11-20",
+                year = 2026,
+                monthIndex = 11,
+                type = MovementType.TRANSFER_OUT.name,
+                qty = 25,
+                counterpartStoreId = "R100",
+                counterpartStoreName = "Ramayana Bekasi",
+                referenceNo = "SJ-PB-2611-001",
+                status = MovementStatus.CONFIRMED.name
+            )
+        )
+
+        val recaps = com.example.data.computeWarehouseMonthlyShippingRecaps(movements, stores)
+        assertEquals(2, recaps.size)
+        val dec = recaps.first()
+        assertEquals("2026-12", dec.monthKey)
+        assertTrue(dec.isDecember)
+        assertEquals(120L, dec.totalShippedQty)
+        assertEquals(10_000_000L, dec.totalShippedValue)
+        assertEquals(2, dec.uniqueStoreCount)
+        assertEquals(3, dec.shipmentDocCount)
+        assertEquals("Ramayana Bekasi", dec.storeBreakdown.first().storeName)
+        assertEquals(80L, dec.storeBreakdown.first().totalQty)
+        assertEquals("2026-12", com.example.data.resolveDefaultRecapMonth(recaps, 2026))
+
+        // Sequential SJ generation for multi-store simultaneous dispatch
+        val nextSjs = com.example.data.generateSequentialSjNumbers(
+            type = MovementType.TRANSFER_OUT,
+            dateKey = "2026-12-29",
+            existingMovements = movements,
+            count = 3,
+            isGudangPengiriman = true
+        )
+        assertEquals(listOf("SJ-PB-2612-005", "SJ-PB-2612-006", "SJ-PB-2612-007"), nextSjs)
+
+        // CSV export checks (BOM, December totals, formula injection neutralized)
+        val csv = com.example.data.buildMonthlyShippingCsv(recaps, "2026-12")
+        assertTrue(csv.startsWith("\uFEFF"))
+        assertTrue(csv.contains("DESEMBER 2026,2026-12,120,2,3,10000000"))
+        assertTrue(csv.contains("'=SUM(A1)"))
+        assertEquals("rekap_pengiriman_gudang_2026_12.csv", com.example.data.buildMonthlyShippingFileName("2026-12", false))
+
+        // Excel XML export checks (3 worksheets, properly escaped)
+        val xls = com.example.data.buildMonthlyShippingExcelXml(recaps, "2026-12")
+        assertTrue(xls.contains("<Worksheet ss:Name=\"Rekap Bulanan\">"))
+        assertTrue(xls.contains("<Worksheet ss:Name=\"Rekap Per Toko\">"))
+        assertTrue(xls.contains("<Worksheet ss:Name=\"Detail Pengiriman\">"))
+        assertTrue(xls.contains("<Data ss:Type=\"Number\">120</Data>"))
+        assertTrue(csv.contains("SKU / ARTIKEL"))
+        assertFalse(csv.contains("KATEGORI,JENIS STOK"))
+        assertEquals("rekap_pengiriman_gudang_2026_12.xls", com.example.data.buildMonthlyShippingFileName("2026-12", true))
+    }
+
+    @Test
+    fun multiSkuDraftAndGudangSuratJalan_computeTotalsAndHideCategoryLabels() {
+        val items = listOf(
+            com.example.data.StockMovementItemDraft(
+                sku = "  KAO-001 Kaos Hitam L  ",
+                includeCategoryMetadata = false,
+                qtyText = "15",
+                priceText = "85000"
+            ),
+            com.example.data.StockMovementItemDraft(
+                sku = "KAO-002 Kaos Putih XL",
+                includeCategoryMetadata = false,
+                qtyText = "10",
+                priceText = "90000"
+            )
+        )
+
+        assertEquals("KAO-001 Kaos Hitam L", items[0].cleanSku)
+        assertEquals(1_275_000L, items[0].subtotal)
+        assertEquals(900_000L, items[1].subtotal)
+        assertEquals(25L, items.sumOf { it.qty })
+        assertEquals(2_175_000L, items.sumOf { it.subtotal })
+
+        val shareText = com.example.data.buildSuratJalanShareText(
+            title = "Surat Jalan Pengiriman",
+            sjNumber = "SJ-PB-2612-010",
+            dateKey = "2026-12-28",
+            sourceLabel = "Gudang HO (Pusat Distribusi)",
+            destLabel = "Ramayana Bekasi",
+            items = items,
+            note = "Kirim pagi",
+            hideCategory = true
+        )
+        assertTrue(shareText.contains("KAO-001 Kaos Hitam L: 15 pcs"))
+        assertTrue(shareText.contains("KAO-002 Kaos Putih XL: 10 pcs"))
+        assertTrue(shareText.contains("Total Qty: 25 pcs"))
+        assertFalse(shareText.contains("Counter"))
+        assertFalse(shareText.contains("New Produk"))
+        assertFalse(shareText.contains("Reguler"))
+
+        val html = com.example.ui.buildSuratJalanPrintHtml(
+            title = "Bukti Terima dari Supplier",
+            sjNumber = "SJ-SP-2612-003",
+            dateKey = "2026-12-28",
+            sourceLabel = "PT Garment Jaya",
+            destLabel = "Gudang HO",
+            items = items,
+            note = "2 koli",
+            hideCategory = true
+        )
+        assertTrue(html.contains("<th>SKU / Artikel</th>"))
+        assertTrue(html.contains("KAO-001 Kaos Hitam L"))
+        assertTrue(html.contains("KAO-002 Kaos Putih XL"))
+        assertTrue(html.contains("TOTAL (2 item)"))
+        assertFalse(html.contains("<th>Kategori</th>"))
+        assertFalse(html.contains("Counter"))
+    }
+
+    @Test
+    fun garmentSizeVariants_trackPerSizeStockAndAppearInSuratJalanAndExports() {
+        assertEquals(
+            listOf("S", "M", "L", "2XL", "3XL", "4XL", "5XL"),
+            com.example.data.GarmentSize.entries.map { it.label }
+        )
+        assertEquals("2XL", com.example.data.GarmentSize.normalize(" 2xl "))
+        assertEquals("", com.example.data.GarmentSize.normalize("XS"))
+
+        val draftS = com.example.data.StockMovementItemDraft(
+            sku = "KAO-001",
+            size = "S",
+            includeCategoryMetadata = false,
+            qtyText = "10",
+            priceText = "75000"
+        )
+        val draft2Xl = com.example.data.StockMovementItemDraft(
+            sku = "KAO-001",
+            size = "2XL",
+            includeCategoryMetadata = false,
+            qtyText = "6",
+            priceText = "85000"
+        )
+        assertEquals("S", draftS.cleanSize)
+        assertEquals("2XL", draft2Xl.cleanSize)
+
+        val shareText = com.example.data.buildSuratJalanShareText(
+            title = "Surat Jalan Pengiriman",
+            sjNumber = "SJ-PB-2612-015",
+            dateKey = "2026-12-29",
+            sourceLabel = "Gudang HO",
+            destLabel = "Ramayana Bekasi",
+            items = listOf(draftS, draft2Xl),
+            hideCategory = true
+        )
+        assertTrue(shareText.contains("KAO-001 [Size S]: 10 pcs"))
+        assertTrue(shareText.contains("KAO-001 [Size 2XL]: 6 pcs"))
+
+        val html = com.example.ui.buildSuratJalanPrintHtml(
+            title = "Surat Jalan Pengiriman",
+            sjNumber = "SJ-PB-2612-015",
+            dateKey = "2026-12-29",
+            sourceLabel = "Gudang HO",
+            destLabel = "Ramayana Bekasi",
+            items = listOf(draftS, draft2Xl),
+            hideCategory = true
+        )
+        assertTrue(html.contains("<th class=\"c\" style=\"width:52px;\">Size</th>"))
+        assertTrue(html.contains("<td class=\"c\"><strong>2XL</strong></td>"))
+        assertTrue(html.contains("<td colspan=\"3\">TOTAL (2 item)</td>"))
+
+        val store = StoreOutlet(id = "R100", name = "Ramayana Bekasi", channel = SalesChannel.RAMAYANA.name, active = true)
+        val movements = listOf(
+            StockMovement(
+                id = "in_s",
+                storeId = "HO",
+                dateKey = "2026-12-01",
+                year = 2026,
+                monthIndex = 12,
+                type = MovementType.IN_REGULAR.name,
+                sku = "KAO-001",
+                size = "S",
+                qty = 20,
+                status = MovementStatus.CONFIRMED.name,
+                counterpartStoreId = "SUPPLIER"
+            ),
+            StockMovement(
+                id = "in_2xl",
+                storeId = "HO",
+                dateKey = "2026-12-01",
+                year = 2026,
+                monthIndex = 12,
+                type = MovementType.IN_REGULAR.name,
+                sku = "KAO-001",
+                size = "2XL",
+                qty = 12,
+                status = MovementStatus.CONFIRMED.name,
+                counterpartStoreId = "SUPPLIER"
+            ),
+            StockMovement(
+                id = "out_2xl",
+                storeId = "HO",
+                dateKey = "2026-12-10",
+                year = 2026,
+                monthIndex = 12,
+                type = MovementType.TRANSFER_OUT.name,
+                sku = "KAO-001",
+                size = "2XL",
+                qty = 5,
+                unitPrice = 85000,
+                subtotal = 425000,
+                counterpartStoreId = "R100",
+                counterpartStoreName = "Ramayana Bekasi",
+                referenceNo = "SJ-PB-2612-015",
+                status = MovementStatus.CONFIRMED.name
+            )
+        )
+
+        val skuRows = com.example.data.computeWarehouseSkuStatusRows(movements, baseProfileInitialStock = 0L)
+        assertEquals(2, skuRows.size)
+        val row2Xl = skuRows.first { it.sizeLabel == "2XL" }
+        val rowS = skuRows.first { it.sizeLabel == "S" }
+        assertEquals(7L, row2Xl.stokAkhir)
+        assertEquals(20L, rowS.stokAkhir)
+
+        val recaps = com.example.data.computeWarehouseMonthlyShippingRecaps(movements, listOf(store))
+        val csv = com.example.data.buildMonthlyShippingCsv(recaps, "2026-12")
+        assertTrue(csv.contains("SKU / ARTIKEL,SIZE,QTY (PCS)"))
+        assertTrue(csv.contains("KAO-001,2XL,5,85000,425000"))
+
+        val xls = com.example.data.buildMonthlyShippingExcelXml(recaps, "2026-12")
+        assertTrue(xls.contains("<Data ss:Type=\"String\">Size</Data>"))
+        assertTrue(xls.contains("<Data ss:Type=\"String\">2XL</Data>"))
+    }
 }
-
-

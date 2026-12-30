@@ -130,6 +130,12 @@ private val spgNavItems = listOf(
     NavItem(KasirTab.DAILY, R.string.tab_daily, Icons.Rounded.EditCalendar, Icons.Outlined.EditCalendar, "nav_daily")
 )
 
+private val spvNavItems = listOf(
+    NavItem(KasirTab.DASHBOARD, R.string.tab_home, Icons.Rounded.Dashboard, Icons.Outlined.Dashboard, "nav_dashboard"),
+    NavItem(KasirTab.SPG_HOME, R.string.tab_spg_home, Icons.Rounded.Storefront, Icons.Outlined.Storefront, "nav_spg_home"),
+    NavItem(KasirTab.DAILY, R.string.tab_daily, Icons.Rounded.EditCalendar, Icons.Outlined.EditCalendar, "nav_daily")
+)
+
 private val gudangNavItems = listOf(
     NavItem(KasirTab.GUDANG_HOME, R.string.tab_gudang_home, Icons.Rounded.LocalShipping, Icons.Outlined.LocalShipping, "nav_gudang_home")
 )
@@ -291,19 +297,26 @@ private fun KasirMainShell(
     val pendingDailyStore by viewModel.pendingDailyStore.collectAsStateWithLifecycle()
     val previewSpgMode by viewModel.previewSpgMode.collectAsStateWithLifecycle()
     val previewGudangMode by viewModel.previewGudangMode.collectAsStateWithLifecycle()
+    val allDiscountSchemes by viewModel.allDiscountSchemes.collectAsStateWithLifecycle()
+    val activeDiscountSchemes by viewModel.activeDiscountSchemesFlow.collectAsStateWithLifecycle()
 
     val isRealOwner = session.role == WorkspaceRole.OWNER
     val isGudang = session.role == WorkspaceRole.GUDANG
+    val isSpv = session.role == WorkspaceRole.SPV
     val showGudangScreen = isGudang || (isRealOwner && previewGudangMode)
     val effectiveIsOwner = isRealOwner && !previewSpgMode && !previewGudangMode
+    val canEditSavedReturns = session.canEditSavedReturns && !previewSpgMode
+    val canConfigureDiscounts = session.canConfigureDiscounts && !previewSpgMode && !previewGudangMode
+    val canApproveReturns = session.canApproveReturns && !previewSpgMode && !previewGudangMode
     val activeNavItems = when {
         showGudangScreen -> gudangNavItems
         effectiveIsOwner -> ownerNavItems
+        isSpv && !previewSpgMode -> spvNavItems
         else -> spgNavItems
     }
     val homeTab = when {
         showGudangScreen -> KasirTab.GUDANG_HOME
-        effectiveIsOwner -> KasirTab.DASHBOARD
+        effectiveIsOwner || (isSpv && !previewSpgMode) -> KasirTab.DASHBOARD
         else -> KasirTab.SPG_HOME
     }
 
@@ -402,14 +415,17 @@ private fun KasirMainShell(
                             isSaving = isSaving,
                             assignedStoreIds = session.assignedStoreIds,
                             isRealOwner = isRealOwner,
+                            canEditSavedReturns = canEditSavedReturns || isRealOwner,
                             previewGudangMode = previewGudangMode,
                             onExitPreviewGudang = { viewModel.togglePreviewGudangMode(false) },
                             onUpdateGudangInitialStock = viewModel::updateGudangInitialStock,
                             onSaveGudangStokAwal = viewModel::saveGudangStokAwal,
                             onEditStockMovement = viewModel::updateStockMovement,
+                            onEditStockMovementWithSku = viewModel::updateStockMovementWithSku,
                             onDeleteStockMovement = viewModel::deleteStockMovement,
                             onSaveStockMovement = viewModel::saveStockMovement,
                             onSaveStockMovementsBatch = viewModel::saveStockMovementsBatch,
+                            onSaveStockMovementsMultiStore = viewModel::saveStockMovementsToMultipleStores,
                             onSaveStore = viewModel::saveStore,
                             themeMode = themeMode,
                             onToggleTheme = onToggleTheme,
@@ -417,7 +433,7 @@ private fun KasirMainShell(
                             syncState = syncState,
                             onRefreshData = viewModel::refreshDataKeepTab
                         )
-                        !effectiveIsOwner && selectedTab != KasirTab.DAILY -> SpgHomeScreen(
+                        selectedTab == KasirTab.SPG_HOME || (!effectiveIsOwner && !isSpv && selectedTab != KasirTab.DAILY) -> SpgHomeScreen(
                             profileState = profileState,
                             storesState = storesState,
                             stockMovementsState = stockMovementsState,
@@ -438,6 +454,15 @@ private fun KasirMainShell(
                             onOpenSettings = { showSettingsSheet = true },
                             onExitPreviewSpg = { viewModel.togglePreviewSpgMode(false) },
                             assignedStoreIds = session.assignedStoreIds,
+                            isSpvUser = isSpv,
+                            canEditSavedReturns = canEditSavedReturns,
+                            canConfigureDiscounts = canConfigureDiscounts,
+                            discountSchemes = allDiscountSchemes,
+                            onEditStockMovement = viewModel::updateStockMovement,
+                            onSaveDiscountScheme = viewModel::saveDiscountScheme,
+                            onToggleDiscountScheme = viewModel::toggleDiscountSchemeActive,
+                            onDeleteDiscountScheme = viewModel::deleteDiscountScheme,
+                            onResetDiscountSchemes = viewModel::resetDiscountSchemesToDefaults,
                             syncState = syncState,
                             onRefreshData = viewModel::refreshDataKeepTab
                         )
@@ -456,10 +481,13 @@ private fun KasirMainShell(
                             onSaveStockMovement = viewModel::saveStockMovement,
                             onSaveStockMovementsBatch = viewModel::saveStockMovementsBatch,
                             onDeleteStockMovement = viewModel::deleteStockMovement,
+                            onEditStockMovement = viewModel::updateStockMovement,
                             onSaveEntry = viewModel::saveDailyEntry,
                             onSaveEntriesBatch = viewModel::saveDailyEntriesBatch,
                             onDeleteEntry = viewModel::deleteDailyEntry,
+                            discountSchemes = activeDiscountSchemes,
                             isOwner = effectiveIsOwner,
+                            canEditSavedReturns = canEditSavedReturns,
                             restrictToCurrentMonth2026 = !effectiveIsOwner,
                             assignedStoreIds = session.assignedStoreIds,
                             syncState = syncState,
@@ -479,6 +507,7 @@ private fun KasirMainShell(
                             onSaveStockMovement = viewModel::saveStockMovement,
                             onSaveStockMovementsBatch = viewModel::saveStockMovementsBatch,
                             onDeleteStockMovement = viewModel::deleteStockMovement,
+                            onEditStockMovement = viewModel::updateStockMovement,
                             onRefreshData = viewModel::refreshDataKeepTab,
                             isOwner = effectiveIsOwner,
                             isReadOnly = false
@@ -513,6 +542,7 @@ private fun KasirMainShell(
                             onConfirmShipment = viewModel::confirmOrRejectShipmentReceipt,
                             onApproveOrRejectReturn = viewModel::approveOrRejectReturn,
                             onDeleteStockMovement = viewModel::deleteStockMovement,
+                            onEditStockMovement = viewModel::updateStockMovement,
                             onOpenSheet = { viewModel.selectTab(KasirTab.SHEET) },
                             onOpenSettings = { showSettingsSheet = true },
                             onRefreshData = viewModel::refreshDataKeepTab,
@@ -520,6 +550,14 @@ private fun KasirMainShell(
                             onToggleTheme = onToggleTheme,
                             isOwner = effectiveIsOwner,
                             isRealOwner = isRealOwner,
+                            canApproveReturns = canApproveReturns,
+                            canEditSavedReturns = canEditSavedReturns || effectiveIsOwner,
+                            canConfigureDiscounts = canConfigureDiscounts,
+                            discountSchemes = allDiscountSchemes,
+                            onSaveDiscountScheme = viewModel::saveDiscountScheme,
+                            onToggleDiscountScheme = viewModel::toggleDiscountSchemeActive,
+                            onDeleteDiscountScheme = viewModel::deleteDiscountScheme,
+                            onResetDiscountSchemes = viewModel::resetDiscountSchemesToDefaults,
                             previewSpgMode = previewSpgMode,
                             onExitPreviewSpg = { viewModel.togglePreviewSpgMode(false) }
                         )

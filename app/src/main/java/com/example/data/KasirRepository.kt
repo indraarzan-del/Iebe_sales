@@ -48,6 +48,9 @@ class KasirRepository(
     private fun movementsRef(workspaceOwnerUid: String) =
         userDocRef(workspaceOwnerUid).collection("stock_movements")
 
+    private fun discountSchemesRef(workspaceOwnerUid: String) =
+        userDocRef(workspaceOwnerUid).collection("discount_schemes")
+
     private fun spgInvitesRef() =
         db.collection("spg_invites")
 
@@ -81,7 +84,11 @@ class KasirRepository(
 
     private fun parseAccessRole(raw: Any?): AccessRole {
         val label = (raw as? String)?.trim()?.uppercase(Locale.US)
-        return if (label == AccessRole.GUDANG.name) AccessRole.GUDANG else AccessRole.SPG
+        return when (label) {
+            AccessRole.GUDANG.name -> AccessRole.GUDANG
+            AccessRole.SPV.name -> AccessRole.SPV
+            else -> AccessRole.SPG
+        }
     }
 
     private fun parseSpgRoleMap(raw: Any?): Map<String, AccessRole> {
@@ -156,10 +163,10 @@ class KasirRepository(
                 val mapRole = parseSpgRoleMap(profileSnap?.get("spgRoleMap"))[emailLower]
                 val inviteRole = validInvite.getString("role")?.let { parseAccessRole(it) }
                 val resolvedAccessRole = mapRole ?: inviteRole ?: AccessRole.SPG
-                val workspaceRole = if (resolvedAccessRole == AccessRole.GUDANG) {
-                    WorkspaceRole.GUDANG
-                } else {
-                    WorkspaceRole.SPG
+                val workspaceRole = when (resolvedAccessRole) {
+                    AccessRole.GUDANG -> WorkspaceRole.GUDANG
+                    AccessRole.SPV -> WorkspaceRole.SPV
+                    AccessRole.SPG -> WorkspaceRole.SPG
                 }
                 Result.success(
                     WorkspaceSession(
@@ -373,6 +380,34 @@ class KasirRepository(
                             compareByDescending<DailySaleEntry> { it.dateKey }
                                 .thenByDescending { it.createdAt?.seconds ?: 0L }
                         )
+                }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val exceptionToLog = firestoreError ?: (error as? Exception)
+                    if (exceptionToLog != null && auth.currentUser?.uid == currentUid) {
+                        handleFirestoreError(exceptionToLog, OperationType.LIST, path)
+                    }
+                    throw error
+                }
+        )
+    }
+
+    fun observeDiscountSchemes(workspaceOwnerUid: String): Flow<List<DiscountScheme>> = flow {
+        val currentUid = requireSignedInUid()
+        if (workspaceOwnerUid.isBlank()) {
+            emit(emptyList())
+            return@flow
+        }
+        val path = "users/$workspaceOwnerUid/discount_schemes"
+        emitAll(
+            discountSchemesRef(workspaceOwnerUid)
+                .snapshots(MetadataChanges.INCLUDE)
+                .map { snapshot ->
+                    snapshot.toObjects(DiscountScheme::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .sortedWith(compareBy<DiscountScheme>({ it.sortOrder }, { it.firstPct }, { it.secondPct }, { it.label }))
                 }
                 .catch { error ->
                     val firestoreError = generateSequence(error) { it.cause }
@@ -999,7 +1034,8 @@ class KasirRepository(
         counterpartStore: StoreOutlet?,
         autoPairTransfer: Boolean,
         note: String,
-        createPendingForDestination: Boolean = false
+        createPendingForDestination: Boolean = false,
+        omitCategoryMetadata: Boolean = false
     ): Result<Unit> {
         var docPath = "users/$workspaceOwnerUid/stock_movements"
         return try {
@@ -1018,14 +1054,26 @@ class KasirRepository(
                 val safeQty = item.qty.coerceIn(1L, 10_000_000L)
                 val safePrice = item.unitPrice.coerceIn(0L, 100_000_000_000L)
                 val safeSubtotal = item.subtotal.coerceIn(0L, 100_000_000_000L)
-                val itemType = when (type) {
-                    MovementType.IN_NEW, MovementType.IN_REGULAR ->
-                        if (item.category == ProductCategory.NEW_PRODUCT || item.bucket == StockBucket.NEW) MovementType.IN_NEW else MovementType.IN_REGULAR
-                    MovementType.RETURN_NEW, MovementType.RETURN_OLD ->
-                        if (item.category == ProductCategory.NEW_PRODUCT || item.bucket == StockBucket.NEW) MovementType.RETURN_NEW else MovementType.RETURN_OLD
-                    else -> type
+                val itemOmitCategory = omitCategoryMetadata || !item.includeCategoryMetadata
+                val cleanSku = item.cleanSku
+                val cleanSize = item.cleanSize
+                val itemType = if (itemOmitCategory) {
+                    type
+                } else {
+                    when (type) {
+                        MovementType.IN_NEW, MovementType.IN_REGULAR ->
+                            if (item.category == ProductCategory.NEW_PRODUCT || item.bucket == StockBucket.NEW) MovementType.IN_NEW else MovementType.IN_REGULAR
+                        MovementType.RETURN_NEW, MovementType.RETURN_OLD ->
+                            if (item.category == ProductCategory.NEW_PRODUCT || item.bucket == StockBucket.NEW) MovementType.RETURN_NEW else MovementType.RETURN_OLD
+                        else -> type
+                    }
                 }
-                val resolvedBucket = itemType.fixedBucket ?: item.bucket
+                val resolvedBucketName = if (itemOmitCategory) {
+                    null
+                } else {
+                    (itemType.fixedBucket ?: item.bucket).name
+                }
+                val resolvedCategoryName = if (itemOmitCategory) null else item.category.name
                 val isReturnType = itemType.isReturnType
                 val isPrimaryPending = isReturnType || (
                     createPendingForDestination &&
@@ -1044,11 +1092,13 @@ class KasirRepository(
                     "year" to year.toLong(),
                     "monthIndex" to month.toLong(),
                     "type" to itemType.name,
-                    "stockBucket" to resolvedBucket.name,
+                    "sku" to cleanSku.ifBlank { null },
+                    "size" to cleanSize.ifBlank { null },
+                    "stockBucket" to resolvedBucketName,
                     "qty" to safeQty,
                     "counterpartStoreId" to counterpartStore?.id.orEmpty().take(128),
                     "counterpartStoreName" to counterpartStore?.name.orEmpty().trim().take(60),
-                    "productCategory" to item.category.name,
+                    "productCategory" to resolvedCategoryName,
                     "unitPrice" to safePrice,
                     "subtotal" to safeSubtotal,
                     "note" to cleanNote,
@@ -1085,11 +1135,13 @@ class KasirRepository(
                             "year" to year.toLong(),
                             "monthIndex" to month.toLong(),
                             "type" to mirrorType.name,
-                            "stockBucket" to resolvedBucket.name,
+                            "sku" to cleanSku.ifBlank { null },
+                            "size" to cleanSize.ifBlank { null },
+                            "stockBucket" to resolvedBucketName,
                             "qty" to safeQty,
                             "counterpartStoreId" to store.id.take(128),
                             "counterpartStoreName" to store.name.trim().take(60),
-                            "productCategory" to item.category.name,
+                            "productCategory" to resolvedCategoryName,
                             "unitPrice" to safePrice,
                             "subtotal" to safeSubtotal,
                             "note" to cleanNote,
@@ -1110,6 +1162,133 @@ class KasirRepository(
             }
             batch.commit().await()
             Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun saveStockMovementsToMultipleStores(
+        workspaceOwnerUid: String,
+        originStore: StoreOutlet,
+        destinationStores: List<StoreOutlet>,
+        type: MovementType,
+        dateKey: String,
+        items: List<StockMovementItemDraft>,
+        sjNumbersPerStore: List<String>,
+        autoPairTransfer: Boolean,
+        extraNote: String,
+        createPendingForDestination: Boolean = false,
+        omitCategoryMetadata: Boolean = false
+    ): Result<Int> {
+        var docPath = "users/$workspaceOwnerUid/stock_movements"
+        return try {
+            requireSignedInUid()
+            val cleanDestinations = destinationStores
+                .filter { it.id.isNotBlank() && it.id != originStore.id }
+                .distinctBy { it.id }
+            require(cleanDestinations.isNotEmpty()) { "Pilih minimal 1 toko tujuan." }
+            require(items.isNotEmpty() && items.any { it.qty > 0L }) { "Minimal 1 baris barang valid harus ditambahkan." }
+            val validItems = items.filter { it.qty > 0L }
+            val (year, month) = parseDateKeyParts(dateKey)
+            val submittedEmail = currentEmailLower().take(120)
+
+            val pendingOps = mutableListOf<Pair<com.google.firebase.firestore.DocumentReference, Map<String, Any>>>()
+            cleanDestinations.forEachIndexed { idx, dest ->
+                val sjNo = sjNumbersPerStore.getOrNull(idx).orEmpty().trim().take(60)
+                val cleanNote = formatSjWithNote(sjNo, extraNote).take(200)
+                val resolvedSj = sjNo.ifBlank { splitSjAndNote(cleanNote).first }.take(60)
+
+                validItems.forEach { item ->
+                    val safeQty = item.qty.coerceIn(1L, 10_000_000L)
+                    val safePrice = item.unitPrice.coerceIn(0L, 100_000_000_000L)
+                    val safeSubtotal = item.subtotal.coerceIn(0L, 100_000_000_000L)
+                    val itemOmitCategory = omitCategoryMetadata || !item.includeCategoryMetadata
+                    val cleanSku = item.cleanSku
+                    val cleanSize = item.cleanSize
+                    val resolvedBucketName = if (itemOmitCategory) null else (type.fixedBucket ?: item.bucket).name
+                    val resolvedCategoryName = if (itemOmitCategory) null else item.category.name
+
+                    val primaryRef = movementsRef(workspaceOwnerUid).document()
+                    docPath = primaryRef.path
+                    val primaryPayload = mapOf<String, Any?>(
+                        "userId" to workspaceOwnerUid,
+                        "storeId" to originStore.id.take(128),
+                        "storeName" to originStore.name.trim().take(60),
+                        "channel" to originStore.channel,
+                        "dateKey" to dateKey,
+                        "year" to year.toLong(),
+                        "monthIndex" to month.toLong(),
+                        "type" to type.name,
+                        "sku" to cleanSku.ifBlank { null },
+                        "size" to cleanSize.ifBlank { null },
+                        "stockBucket" to resolvedBucketName,
+                        "qty" to safeQty,
+                        "counterpartStoreId" to dest.id.take(128),
+                        "counterpartStoreName" to dest.name.trim().take(60),
+                        "productCategory" to resolvedCategoryName,
+                        "unitPrice" to safePrice,
+                        "subtotal" to safeSubtotal,
+                        "note" to cleanNote,
+                        "status" to MovementStatus.CONFIRMED.name,
+                        "quantitySent" to safeQty,
+                        "quantityReceived" to safeQty,
+                        "referenceNo" to resolvedSj.ifBlank { null },
+                        "sentBy" to submittedEmail.ifBlank { null },
+                        "sentAt" to FieldValue.serverTimestamp(),
+                        "submittedByEmail" to submittedEmail.ifBlank { null },
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    ).filterValues { it != null }.mapValues { it.value!! }
+                    pendingOps.add(primaryRef to primaryPayload)
+
+                    if (autoPairTransfer && type == MovementType.TRANSFER_OUT) {
+                        val isMirrorWarehouse = isWarehouseEntityId(dest.id, dest.name)
+                        val isMirrorPending = createPendingForDestination && !isMirrorWarehouse
+                        val mirrorRef = movementsRef(workspaceOwnerUid).document()
+                        val mirrorPayload = mapOf<String, Any?>(
+                            "userId" to workspaceOwnerUid,
+                            "storeId" to dest.id.take(128),
+                            "storeName" to dest.name.trim().take(60),
+                            "channel" to dest.channel,
+                            "dateKey" to dateKey,
+                            "year" to year.toLong(),
+                            "monthIndex" to month.toLong(),
+                            "type" to MovementType.TRANSFER_IN.name,
+                            "sku" to cleanSku.ifBlank { null },
+                            "size" to cleanSize.ifBlank { null },
+                            "stockBucket" to resolvedBucketName,
+                            "qty" to safeQty,
+                            "counterpartStoreId" to originStore.id.take(128),
+                            "counterpartStoreName" to originStore.name.trim().take(60),
+                            "productCategory" to resolvedCategoryName,
+                            "unitPrice" to safePrice,
+                            "subtotal" to safeSubtotal,
+                            "note" to cleanNote,
+                            "status" to (if (isMirrorPending) MovementStatus.PENDING.name else MovementStatus.CONFIRMED.name),
+                            "quantitySent" to safeQty,
+                            "quantityReceived" to (if (isMirrorPending) 0L else safeQty),
+                            "referenceNo" to resolvedSj.ifBlank { null },
+                            "sentBy" to submittedEmail.ifBlank { null },
+                            "sentAt" to FieldValue.serverTimestamp(),
+                            "pairedTransferOutId" to primaryRef.id,
+                            "submittedByEmail" to submittedEmail.ifBlank { null },
+                            "createdAt" to FieldValue.serverTimestamp(),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        ).filterValues { it != null }.mapValues { it.value!! }
+                        pendingOps.add(mirrorRef to mirrorPayload)
+                    }
+                }
+            }
+
+            pendingOps.chunked(400).forEach { chunk ->
+                val batch = db.batch()
+                chunk.forEach { (ref, payload) -> batch.set(ref, payload) }
+                batch.commit().await()
+            }
+            Result.success(cleanDestinations.size)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -1281,38 +1460,297 @@ class KasirRepository(
         dateKey: String,
         qty: Long,
         unitPrice: Long,
-        note: String
+        note: String,
+        stockBucket: StockBucket? = null,
+        productCategory: ProductCategory? = null,
+        sku: String? = null,
+        size: String? = null
     ): Result<Unit> {
         var docPath = "users/$workspaceOwnerUid/stock_movements/$movementId"
         return try {
             val uid = requireSignedInUid()
-            require(uid == workspaceOwnerUid && currentEmailLower() == APP_OWNER_EMAIL) {
-                "Hanya Admin/Owner yang dapat mengubah riwayat stok."
-            }
+            val emailLower = currentEmailLower()
             require(movementId.isNotBlank()) { "ID pergerakan stok tidak valid." }
+
+            val ref = movementsRef(workspaceOwnerUid).document(movementId)
+            docPath = ref.path
+            val existingSnap = ref.get().await()
+            require(existingSnap.exists()) { "Dokumen pergerakan stok tidak ditemukan." }
+
+            val existingType = MovementType.fromRaw(existingSnap.getString("type"))
+            val existingStoreId = existingSnap.getString("storeId").orEmpty()
+            val existingStatus = MovementStatus.fromRaw(existingSnap.getString("status"))
+            val isOwner = uid == workspaceOwnerUid && emailLower == APP_OWNER_EMAIL
+
+            if (!isOwner) {
+                val profileSnap = userDocRef(workspaceOwnerUid).get().await()
+                val spgEmails = (profileSnap.get("spgEmails") as? List<*>)
+                    ?.mapNotNull { it as? String }
+                    ?.map { it.trim().lowercase(Locale.US) }
+                    .orEmpty()
+                val role = parseSpgRoleMap(profileSnap.get("spgRoleMap"))[emailLower]
+                val isAuthorizedRole = emailLower in spgEmails &&
+                    (role == AccessRole.SPV || role == AccessRole.GUDANG)
+                require(isAuthorizedRole) {
+                    "Hanya akun SPV, Gudang, atau Owner yang memiliki izin mengedit transaksi ini."
+                }
+                require(existingType.isReturnType) {
+                    "Akun SPV/Gudang hanya diizinkan mengedit transaksi retur yang sudah tersimpan."
+                }
+                val mappedStores = parseSpgStoreMap(profileSnap.get("spgStoreMap"))[emailLower].orEmpty()
+                val isGudangWarehouse = role == AccessRole.GUDANG && (existingStoreId == "HO" || existingStoreId == "GUDANG_HO")
+                require(mappedStores.isEmpty() || isGudangWarehouse || existingStoreId in mappedStores) {
+                    "Akun ini tidak memiliki akses mengedit retur pada toko tersebut."
+                }
+            }
+
             val (year, month) = parseDateKeyParts(dateKey)
             val safeQty = qty.coerceIn(1L, 10_000_000L)
             val safePrice = unitPrice.coerceIn(0L, 100_000_000_000L)
             val safeSubtotal = (safeQty * safePrice).coerceIn(0L, 100_000_000_000L)
-            val ref = movementsRef(workspaceOwnerUid).document(movementId)
-            docPath = ref.path
-            ref.update(
-                mapOf(
-                    "dateKey" to dateKey,
-                    "year" to year.toLong(),
-                    "monthIndex" to month.toLong(),
-                    "qty" to safeQty,
-                    "unitPrice" to safePrice,
-                    "subtotal" to safeSubtotal,
-                    "note" to note.trim().take(200),
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            ).await()
+            val cleanNote = note.trim().take(200)
+            val sjNo = splitSjAndNote(cleanNote).first
+                .ifBlank { extractManualSjReference(cleanNote) }
+                .take(60)
+
+            val updates = mutableMapOf<String, Any>(
+                "dateKey" to dateKey,
+                "year" to year.toLong(),
+                "monthIndex" to month.toLong(),
+                "qty" to safeQty,
+                "unitPrice" to safePrice,
+                "subtotal" to safeSubtotal,
+                "note" to cleanNote,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (sku != null) {
+                updates["sku"] = sku.trim().take(80)
+            }
+            if (size != null) {
+                updates["size"] = GarmentSize.normalize(size)
+            }
+            if (sjNo.isNotBlank()) {
+                updates["referenceNo"] = sjNo
+            }
+            if (existingType.isReturnType) {
+                updates["quantitySent"] = safeQty
+                updates["quantityReceived"] = when (existingStatus) {
+                    MovementStatus.PENDING, MovementStatus.REJECTED -> 0L
+                    MovementStatus.CONFIRMED, MovementStatus.DISPUTED -> safeQty
+                }
+                if (stockBucket != null) {
+                    updates["stockBucket"] = stockBucket.name
+                    if (existingType == MovementType.RETURN_OLD || existingType == MovementType.RETURN_NEW) {
+                        updates["type"] = if (stockBucket == StockBucket.NEW) {
+                            MovementType.RETURN_NEW.name
+                        } else {
+                            MovementType.RETURN_OLD.name
+                        }
+                    }
+                }
+                if (productCategory != null) {
+                    updates["productCategory"] = productCategory.name
+                }
+            }
+            ref.update(updates).await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    private suspend fun requireOwnerOrSpvAccess(workspaceOwnerUid: String): String {
+        val uid = requireSignedInUid()
+        val emailLower = currentEmailLower()
+        require(emailLower.isNotBlank()) { "Email Google tidak valid." }
+        if (uid == workspaceOwnerUid && emailLower == APP_OWNER_EMAIL) return emailLower
+        val profileSnap = userDocRef(workspaceOwnerUid).get().await()
+        val spgEmails = (profileSnap.get("spgEmails") as? List<*>)
+            ?.mapNotNull { it as? String }
+            ?.map { it.trim().lowercase(Locale.US) }
+            .orEmpty()
+        val role = parseSpgRoleMap(profileSnap.get("spgRoleMap"))[emailLower]
+        require(emailLower in spgEmails && role == AccessRole.SPV) {
+            "Hanya Supervisor (SPV) atau Owner yang dapat mengatur skema diskon."
+        }
+        return emailLower
+    }
+
+    suspend fun saveDiscountScheme(
+        workspaceOwnerUid: String,
+        existingId: String?,
+        label: String,
+        firstPct: Int,
+        secondPct: Int,
+        description: String,
+        active: Boolean,
+        sortOrder: Int
+    ): Result<Unit> {
+        var docPath = "users/$workspaceOwnerUid/discount_schemes"
+        return try {
+            val actorEmail = requireOwnerOrSpvAccess(workspaceOwnerUid).take(120)
+            val safeFirst = firstPct.coerceIn(0, 100)
+            val safeSecond = secondPct.coerceIn(0, 100)
+            val cleanLabel = label.trim().ifBlank { formatDiscountLabel(safeFirst, safeSecond) }.take(24)
+            require(cleanLabel.isNotEmpty()) { "Label skema diskon wajib diisi." }
+            val cleanDesc = description.trim().take(160)
+            val safeOrder = sortOrder.coerceIn(0, 10_000)
+
+            val existingRemoteDocs = discountSchemesRef(workspaceOwnerUid).get().await().documents
+            val batch = db.batch()
+            if (existingRemoteDocs.isEmpty()) {
+                defaultDiscountSchemes(workspaceOwnerUid)
+                    .filter { it.id != existingId }
+                    .forEach { def ->
+                        val seedRef = discountSchemesRef(workspaceOwnerUid).document(def.id)
+                        batch.set(
+                            seedRef,
+                            mapOf<String, Any?>(
+                                "userId" to workspaceOwnerUid,
+                                "label" to def.label,
+                                "firstPct" to def.firstPct,
+                                "secondPct" to def.secondPct,
+                                "description" to def.description,
+                                "active" to def.active,
+                                "sortOrder" to def.sortOrder,
+                                "isDefault" to true,
+                                "updatedByEmail" to actorEmail,
+                                "createdAt" to FieldValue.serverTimestamp(),
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            ).filterValues { it != null }
+                        )
+                    }
+            }
+
+            if (existingId.isNullOrBlank()) {
+                val newRef = discountSchemesRef(workspaceOwnerUid).document()
+                docPath = newRef.path
+                val payload = mapOf<String, Any?>(
+                    "userId" to workspaceOwnerUid,
+                    "label" to cleanLabel,
+                    "firstPct" to safeFirst,
+                    "secondPct" to safeSecond,
+                    "description" to cleanDesc,
+                    "active" to active,
+                    "sortOrder" to safeOrder,
+                    "isDefault" to false,
+                    "updatedByEmail" to actorEmail,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                ).filterValues { it != null }
+                batch.set(newRef, payload)
+            } else {
+                val targetRef = discountSchemesRef(workspaceOwnerUid).document(existingId)
+                docPath = targetRef.path
+                val existingDoc = existingRemoteDocs.firstOrNull { it.id == existingId }
+                if (existingDoc != null && existingDoc.exists()) {
+                    batch.update(
+                        targetRef,
+                        mapOf(
+                            "label" to cleanLabel,
+                            "firstPct" to safeFirst,
+                            "secondPct" to safeSecond,
+                            "description" to cleanDesc,
+                            "active" to active,
+                            "sortOrder" to safeOrder,
+                            "updatedByEmail" to actorEmail,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                } else {
+                    val payload = mapOf<String, Any?>(
+                        "userId" to workspaceOwnerUid,
+                        "label" to cleanLabel,
+                        "firstPct" to safeFirst,
+                        "secondPct" to safeSecond,
+                        "description" to cleanDesc,
+                        "active" to active,
+                        "sortOrder" to safeOrder,
+                        "isDefault" to existingId.startsWith("default_"),
+                        "updatedByEmail" to actorEmail,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    ).filterValues { it != null }
+                    batch.set(targetRef, payload)
+                }
+            }
+            batch.commit().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun toggleDiscountSchemeActive(
+        workspaceOwnerUid: String,
+        scheme: DiscountScheme,
+        active: Boolean
+    ): Result<Unit> = saveDiscountScheme(
+        workspaceOwnerUid = workspaceOwnerUid,
+        existingId = scheme.id,
+        label = scheme.label,
+        firstPct = scheme.firstPct,
+        secondPct = scheme.secondPct,
+        description = scheme.description,
+        active = active,
+        sortOrder = scheme.sortOrder
+    )
+
+    suspend fun deleteDiscountScheme(workspaceOwnerUid: String, schemeId: String): Result<Unit> {
+        var docPath = "users/$workspaceOwnerUid/discount_schemes/$schemeId"
+        return try {
+            requireOwnerOrSpvAccess(workspaceOwnerUid)
+            require(schemeId.isNotBlank()) { "ID skema diskon tidak valid." }
+            val ref = discountSchemesRef(workspaceOwnerUid).document(schemeId)
+            docPath = ref.path
+            ref.delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun resetDiscountSchemesToDefaults(workspaceOwnerUid: String): Result<Unit> {
+        val docPath = "users/$workspaceOwnerUid/discount_schemes"
+        return try {
+            val actorEmail = requireOwnerOrSpvAccess(workspaceOwnerUid).take(120)
+            val existingDocs = discountSchemesRef(workspaceOwnerUid).get().await().documents
+            val batch = db.batch()
+            existingDocs.forEach { batch.delete(it.reference) }
+            defaultDiscountSchemes(workspaceOwnerUid).forEach { def ->
+                val ref = discountSchemesRef(workspaceOwnerUid).document(def.id)
+                batch.set(
+                    ref,
+                    mapOf<String, Any?>(
+                        "userId" to workspaceOwnerUid,
+                        "label" to def.label,
+                        "firstPct" to def.firstPct,
+                        "secondPct" to def.secondPct,
+                        "description" to def.description,
+                        "active" to def.active,
+                        "sortOrder" to def.sortOrder,
+                        "isDefault" to true,
+                        "updatedByEmail" to actorEmail,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    ).filterValues { it != null }
+                )
+            }
+            batch.commit().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, docPath)
             Result.failure(e)
         }
     }
@@ -1325,7 +1763,8 @@ class KasirRepository(
         productCategory: ProductCategory,
         stockBucket: StockBucket,
         qty: Long,
-        note: String
+        note: String,
+        size: String = ""
     ): Result<Unit> {
         var docPath = "users/$workspaceOwnerUid/stock_movements"
         return try {
@@ -1333,6 +1772,7 @@ class KasirRepository(
             val (year, month) = parseDateKeyParts(dateKey)
             val safeQty = qty.coerceIn(0L, MAX_QTY_DAILY)
             val cleanSku = sku.trim().take(80)
+            val cleanSize = GarmentSize.normalize(size)
             val cleanNote = note.trim().take(200)
             val submittedEmail = currentEmailLower().take(120)
 
@@ -1349,6 +1789,7 @@ class KasirRepository(
                     "monthIndex" to month.toLong(),
                     "type" to MovementType.STOK_AWAL.name,
                     "sku" to cleanSku,
+                    "size" to cleanSize.ifBlank { null },
                     "stockBucket" to stockBucket.name,
                     "productCategory" to productCategory.name,
                     "qty" to safeQty,
@@ -1367,6 +1808,7 @@ class KasirRepository(
                     "year" to year.toLong(),
                     "monthIndex" to month.toLong(),
                     "sku" to cleanSku,
+                    "size" to cleanSize,
                     "productCategory" to productCategory.name,
                     "stockBucket" to stockBucket.name,
                     "qty" to safeQty,
@@ -1527,7 +1969,7 @@ class KasirRepository(
                     "monthIndex" to month.toLong(),
                     "qty" to safeQty,
                     "unitPrice" to safeUnitPrice,
-                    "discountLabel" to item.discount.storedLabel.take(20),
+                    "discountLabel" to item.resolvedScheme.storedLabel.take(20),
                     "discountAmount" to safeDiscount,
                     "productCategory" to item.category.name,
                     "stockBucket" to item.bucket.name,

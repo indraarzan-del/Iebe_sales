@@ -12,13 +12,15 @@ const val MAX_ASSIGNED_STORES = 30
 
 enum class WorkspaceRole {
     OWNER,
+    SPV,
     SPG,
     GUDANG,
     UNAUTHORIZED
 }
 
 enum class AccessRole(val label: String, val shortLabel: String) {
-    SPG("SPG / SPV", "SPG/SPV"),
+    SPG("SPG", "SPG"),
+    SPV("SPV / Supervisor", "SPV"),
     GUDANG("Gudang", "Gudang");
 
     companion object {
@@ -38,12 +40,25 @@ data class WorkspaceSession(
     val assignedStoreId: String
         get() = assignedStoreIds.firstOrNull().orEmpty()
 
+    val isSalesMember: Boolean
+        get() = role == WorkspaceRole.SPG || role == WorkspaceRole.SPV
+
     val isStoreLocked: Boolean
-        get() = (role == WorkspaceRole.SPG || role == WorkspaceRole.GUDANG) && assignedStoreIds.isNotEmpty()
+        get() = (role == WorkspaceRole.SPG || role == WorkspaceRole.SPV || role == WorkspaceRole.GUDANG) &&
+            assignedStoreIds.isNotEmpty()
+
+    val canEditSavedReturns: Boolean
+        get() = role == WorkspaceRole.OWNER || role == WorkspaceRole.SPV || role == WorkspaceRole.GUDANG
+
+    val canConfigureDiscounts: Boolean
+        get() = role == WorkspaceRole.OWNER || role == WorkspaceRole.SPV
+
+    val canApproveReturns: Boolean
+        get() = role == WorkspaceRole.OWNER || role == WorkspaceRole.SPV
 
     fun canAccessStore(storeId: String): Boolean {
         if (role == WorkspaceRole.OWNER) return true
-        if (role != WorkspaceRole.SPG && role != WorkspaceRole.GUDANG) return false
+        if (role != WorkspaceRole.SPG && role != WorkspaceRole.SPV && role != WorkspaceRole.GUDANG) return false
         if (assignedStoreIds.isEmpty()) return true
         if (role == WorkspaceRole.GUDANG && (storeId == "HO" || storeId == "GUDANG_HO")) return true
         return storeId.trim() in assignedStoreIds
@@ -109,6 +124,151 @@ enum class DiscountPreset(val label: String, val firstPct: Int, val secondPct: I
     }
 }
 
+@Keep
+@IgnoreExtraProperties
+data class DiscountScheme(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val label: String = "",
+    val firstPct: Int = 0,
+    val secondPct: Int = 0,
+    val description: String = "",
+    val active: Boolean = true,
+    val sortOrder: Int = 0,
+    val isDefault: Boolean = false,
+    val updatedByEmail: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    val storedLabel: String
+        get() = if (firstPct <= 0 && secondPct <= 0) {
+            ""
+        } else {
+            label.trim().ifBlank { formatDiscountLabel(firstPct, secondPct) }
+        }
+
+    fun effectivePercent(): Double {
+        val p1 = firstPct.coerceIn(0, 100)
+        val p2 = secondPct.coerceIn(0, 100)
+        val remain = ((100 - p1) / 100.0) * ((100 - p2) / 100.0)
+        return (1.0 - remain) * 100.0
+    }
+
+    fun netAmount(subtotal: Long): Long {
+        if (subtotal <= 0L) return 0L
+        val p1 = firstPct.coerceIn(0, 100)
+        val p2 = secondPct.coerceIn(0, 100)
+        val afterFirst = subtotal * (100 - p1) / 100.0
+        val afterSecond = afterFirst * (100 - p2) / 100.0
+        return kotlin.math.round(afterSecond).toLong().coerceIn(0L, subtotal)
+    }
+
+    fun discountAmount(subtotal: Long): Long =
+        (subtotal - netAmount(subtotal)).coerceAtLeast(0L)
+}
+
+fun formatDiscountLabel(firstPct: Int, secondPct: Int = 0): String {
+    val p1 = firstPct.coerceIn(0, 100)
+    val p2 = secondPct.coerceIn(0, 100)
+    return when {
+        p1 == 0 && p2 == 0 -> "Normal"
+        p2 > 0 -> "$p1+$p2%"
+        else -> "$p1%"
+    }
+}
+
+fun defaultDiscountSchemes(userId: String = ""): List<DiscountScheme> = listOf(
+    DiscountScheme(
+        id = "default_normal",
+        userId = userId,
+        label = "Normal",
+        firstPct = 0,
+        secondPct = 0,
+        description = "Harga normal tanpa potongan",
+        active = true,
+        sortOrder = 0,
+        isDefault = true
+    ),
+    DiscountScheme(
+        id = "default_20",
+        userId = userId,
+        label = "20%",
+        firstPct = 20,
+        secondPct = 0,
+        description = "Diskon reguler 20%",
+        active = true,
+        sortOrder = 1,
+        isDefault = true
+    ),
+    DiscountScheme(
+        id = "default_30",
+        userId = userId,
+        label = "30%",
+        firstPct = 30,
+        secondPct = 0,
+        description = "Diskon reguler 30%",
+        active = true,
+        sortOrder = 2,
+        isDefault = true
+    ),
+    DiscountScheme(
+        id = "default_50",
+        userId = userId,
+        label = "50%",
+        firstPct = 50,
+        secondPct = 0,
+        description = "Diskon promo 50%",
+        active = true,
+        sortOrder = 3,
+        isDefault = true
+    ),
+    DiscountScheme(
+        id = "default_60",
+        userId = userId,
+        label = "60%",
+        firstPct = 60,
+        secondPct = 0,
+        description = "Diskon promo besar 60%",
+        active = true,
+        sortOrder = 4,
+        isDefault = true
+    ),
+    DiscountScheme(
+        id = "default_10_20",
+        userId = userId,
+        label = "10+20%",
+        firstPct = 10,
+        secondPct = 20,
+        description = "Diskon bertingkat 10% + 20%",
+        active = true,
+        sortOrder = 5,
+        isDefault = true
+    ),
+    DiscountScheme(
+        id = "default_50_20",
+        userId = userId,
+        label = "50+20%",
+        firstPct = 50,
+        secondPct = 20,
+        description = "Diskon bertingkat 50% + 20%",
+        active = true,
+        sortOrder = 6,
+        isDefault = true
+    )
+)
+
+fun resolveDiscountSchemes(remoteSchemes: List<DiscountScheme>, userId: String = ""): List<DiscountScheme> {
+    val source = if (remoteSchemes.isEmpty()) defaultDiscountSchemes(userId) else remoteSchemes
+    return source.sortedWith(compareBy<DiscountScheme>({ it.sortOrder }, { it.firstPct }, { it.secondPct }, { it.label }))
+}
+
+fun activeDiscountSchemes(allSchemes: List<DiscountScheme>, userId: String = ""): List<DiscountScheme> {
+    val active = allSchemes
+        .filter { it.active }
+        .sortedWith(compareBy<DiscountScheme>({ it.sortOrder }, { it.firstPct }, { it.secondPct }, { it.label }))
+    return if (active.isNotEmpty()) active else listOf(defaultDiscountSchemes(userId).first())
+}
+
 enum class StockBucket(val label: String, val shortLabel: String) {
     REGULAR("Barang Reguler (Lama)", "Reguler"),
     NEW("Barang Baru", "Baru");
@@ -128,6 +288,27 @@ enum class ProductCategory(val label: String, val defaultStockBucket: StockBucke
     companion object {
         fun fromRaw(raw: String?): ProductCategory =
             entries.firstOrNull { it.name == raw } ?: COUNTER
+    }
+}
+
+enum class GarmentSize(val label: String) {
+    S("S"),
+    M("M"),
+    L("L"),
+    XXL("2XL"),
+    XXXL("3XL"),
+    XXXXL("4XL"),
+    XXXXXL("5XL");
+
+    companion object {
+        fun fromRaw(raw: String?): GarmentSize? {
+            val clean = raw?.trim().orEmpty()
+            return entries.firstOrNull {
+                it.label.equals(clean, ignoreCase = true) || it.name.equals(clean, ignoreCase = true)
+            }
+        }
+
+        fun normalize(raw: String?): String = fromRaw(raw)?.label.orEmpty()
     }
 }
 
@@ -311,6 +492,7 @@ data class StockMovement(
     val monthIndex: Long = 12L,
     val type: String = MovementType.IN_NEW.name,
     val sku: String = "",
+    val size: String = "",
     val stockBucket: String = "",
     val qty: Long = 0L,
     val counterpartStoreId: String = "",
@@ -340,6 +522,9 @@ data class StockMovement(
 
     val resolvedType: MovementType
         get() = MovementType.fromRaw(type)
+
+    val resolvedSizeLabel: String
+        get() = GarmentSize.normalize(size)
 
     val resolvedBucket: StockBucket
         get() = resolvedType.fixedBucket ?: StockBucket.fromRaw(stockBucket, StockBucket.REGULAR)
@@ -588,9 +773,14 @@ data class StockMovementItemDraft(
     val id: String = java.util.UUID.randomUUID().toString(),
     val category: ProductCategory = ProductCategory.SP,
     val bucket: StockBucket = StockBucket.REGULAR,
+    val sku: String = "",
+    val size: String = "",
+    val includeCategoryMetadata: Boolean = true,
     val qtyText: String = "",
     val priceText: String = ""
 ) {
+    val cleanSku: String get() = sku.trim().take(80)
+    val cleanSize: String get() = GarmentSize.normalize(size)
     val qty: Long get() = parseLongInput(qtyText, 10_000_000L)
     val unitPrice: Long get() = parseLongInput(priceText, 100_000_000_000L)
     val subtotal: Long get() = qty * unitPrice
@@ -601,14 +791,23 @@ data class DailySaleItemDraft(
     val category: ProductCategory = ProductCategory.COUNTER,
     val bucket: StockBucket = StockBucket.REGULAR,
     val discount: DiscountPreset = DiscountPreset.NONE,
+    val discountScheme: DiscountScheme? = null,
     val qtyText: String = "1",
     val priceText: String = ""
 ) {
+    val resolvedScheme: DiscountScheme
+        get() = discountScheme ?: DiscountScheme(
+            id = "preset_${discount.name.lowercase()}",
+            label = discount.label,
+            firstPct = discount.firstPct,
+            secondPct = discount.secondPct,
+            active = true
+        )
     val qty: Long get() = parseLongInput(qtyText, 10_000_000L)
     val unitPrice: Long get() = parseLongInput(priceText, 100_000_000_000L)
     val subtotal: Long get() = qty * unitPrice
-    val discountAmount: Long get() = discount.discountAmount(subtotal)
-    val netTotal: Long get() = discount.netAmount(subtotal)
+    val discountAmount: Long get() = resolvedScheme.discountAmount(subtotal)
+    val netTotal: Long get() = resolvedScheme.netAmount(subtotal)
 }
 
 fun isWarehouseEntityId(storeId: String, storeName: String = ""): Boolean {
@@ -676,7 +875,9 @@ fun filterWarehouseMovements(
         val matchesCat = categoryFilter == null || mov.productCategory == categoryFilter.name
         val matchesSku = cleanSku.isEmpty() ||
             mov.sku.contains(cleanSku, ignoreCase = true) ||
-            mov.note.contains(cleanSku, ignoreCase = true)
+            mov.resolvedSizeLabel.contains(cleanSku, ignoreCase = true) ||
+            mov.note.contains(cleanSku, ignoreCase = true) ||
+            mov.referenceNo.contains(cleanSku, ignoreCase = true)
         matchesMonth && matchesBucket && matchesCat && matchesSku
     }
 }

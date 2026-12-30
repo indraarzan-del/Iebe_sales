@@ -22,6 +22,7 @@ import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.EditCalendar
 import androidx.compose.material.icons.rounded.LightMode
+import androidx.compose.material.icons.rounded.LocalOffer
 import androidx.compose.material.icons.rounded.LocalShipping
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Schedule
@@ -59,9 +60,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.ChannelFilter
 import com.example.data.DailySaleEntry
+import com.example.data.DiscountScheme
 import com.example.data.FirestoreSyncState
 import com.example.data.MovementStatus
 import com.example.data.MovementType
+import com.example.data.ProductCategory
 import com.example.data.SPG_LOCKED_YEAR
 import com.example.data.SalesChannel
 import com.example.data.StockBucket
@@ -77,6 +80,7 @@ import com.example.data.monthShortName
 import com.example.data.parseDateKeyParts
 import com.example.data.todayDateKey
 import com.example.ui.SpgCutoffNotifier
+import com.example.ui.components.DiscountConfigSheet
 import com.example.ui.components.FirestoreErrorBanner
 import com.example.ui.components.FirestoreSyncStatusBadge
 import com.example.ui.components.IndukChannelBranchesSection
@@ -138,6 +142,15 @@ fun SpgHomeScreen(
     onOpenSettings: () -> Unit,
     onExitPreviewSpg: () -> Unit,
     assignedStoreIds: List<String> = emptyList(),
+    isSpvUser: Boolean = false,
+    canEditSavedReturns: Boolean = false,
+    canConfigureDiscounts: Boolean = false,
+    discountSchemes: List<DiscountScheme> = emptyList(),
+    onEditStockMovement: ((movementId: String, dateKey: String, qty: Long, unitPrice: Long, note: String, stockBucket: StockBucket?, productCategory: ProductCategory?, onDone: () -> Unit) -> Unit)? = null,
+    onSaveDiscountScheme: (existingId: String?, label: String, firstPct: Int, secondPct: Int, description: String, active: Boolean, sortOrder: Int, onDone: () -> Unit) -> Unit = { _, _, _, _, _, _, _, _ -> },
+    onToggleDiscountScheme: (DiscountScheme, Boolean) -> Unit = { _, _ -> },
+    onDeleteDiscountScheme: (DiscountScheme) -> Unit = {},
+    onResetDiscountSchemes: (onDone: () -> Unit) -> Unit = { _ -> },
     syncState: FirestoreSyncState = FirestoreSyncState(),
     onRefreshData: () -> Unit = {}
 ) {
@@ -187,6 +200,7 @@ fun SpgHomeScreen(
     var stockMovementInitialStoreId by remember { mutableStateOf("") }
     var stockMovementInitialType by remember { mutableStateOf(MovementType.IN_NEW) }
     var showPendingConfirmationSheet by remember { mutableStateOf(false) }
+    var showDiscountConfigSheet by remember { mutableStateOf(false) }
     var pendingFilterStore by remember { mutableStateOf<StoreOutlet?>(null) }
 
     val context = LocalContext.current
@@ -547,7 +561,7 @@ fun SpgHomeScreen(
                     PendingReturnApprovalBanner(
                         pendingReturns = pendingReturns,
                         isSaving = isSaving,
-                        canApprove = true,
+                        canApprove = isRealOwner || isSpvUser,
                         onApproveOrRejectReturn = onApproveOrRejectReturn
                     )
                 }
@@ -642,6 +656,28 @@ fun SpgHomeScreen(
                             Text("Retur HO", maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
+
+                    if (canConfigureDiscounts) {
+                        val activeSchemeCount = discountSchemes.count { it.active }
+                        OutlinedButton(
+                            onClick = { showDiscountConfigSheet = true },
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.55f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("spg_open_discount_config_button")
+                        ) {
+                            Icon(Icons.Rounded.LocalOffer, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "Atur Skema Diskon ($activeSchemeCount aktif)",
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
                 }
             }
 
@@ -731,7 +767,9 @@ fun SpgHomeScreen(
             onSaveMovement = onSaveStockMovement,
             onSaveStockMovementsBatch = onSaveStockMovementsBatch,
             onDeleteMovement = {},
+            onEditMovement = if (isRealOwner || canEditSavedReturns) onEditStockMovement else null,
             isOwner = false,
+            canEditSavedReturns = canEditSavedReturns,
             restrictToCurrentMonth2026 = true
         )
     }
@@ -745,6 +783,18 @@ fun SpgHomeScreen(
             onClearStoreFilter = { pendingFilterStore = null },
             onConfirmShipment = onConfirmShipment,
             onDismiss = { showPendingConfirmationSheet = false }
+        )
+    }
+
+    if (showDiscountConfigSheet && canConfigureDiscounts) {
+        DiscountConfigSheet(
+            schemes = discountSchemes,
+            isSaving = isSaving,
+            onDismiss = { showDiscountConfigSheet = false },
+            onSaveScheme = onSaveDiscountScheme,
+            onToggleActive = onToggleDiscountScheme,
+            onDeleteScheme = onDeleteDiscountScheme,
+            onResetDefaults = onResetDiscountSchemes
         )
     }
 }

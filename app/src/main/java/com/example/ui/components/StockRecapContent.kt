@@ -136,7 +136,9 @@ fun StockRecapContent(
         note: String,
         onDone: () -> Unit
     ) -> Unit,
-    onDeleteStockMovement: (String) -> Unit
+    onDeleteStockMovement: (String) -> Unit,
+    onEditStockMovement: ((movementId: String, dateKey: String, qty: Long, unitPrice: Long, note: String, stockBucket: StockBucket?, productCategory: ProductCategory?, onDone: () -> Unit) -> Unit)? = null,
+    canEditSavedReturns: Boolean = isOwner
 ) {
     val allStores = (storesState as? UiState.Success)?.data.orEmpty()
     val allEntries = (entriesState as? UiState.Success)?.data.orEmpty()
@@ -582,7 +584,9 @@ fun StockRecapContent(
             },
             onSaveStore = onSaveStore,
             onDeleteMovement = onDeleteStockMovement,
-            isOwner = isOwner
+            onEditMovement = if (isOwner || canEditSavedReturns) onEditStockMovement else null,
+            isOwner = isOwner,
+            canEditSavedReturns = isOwner || canEditSavedReturns
         )
     }
     }

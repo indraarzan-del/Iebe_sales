@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
@@ -37,6 +38,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -52,220 +54,33 @@ import com.example.data.SalesChannel
 import com.example.data.StockMovement
 import com.example.data.StoreOutlet
 import com.example.data.computeStoreStockSnapshot
+import com.example.data.filterEntriesForStockPeriod
+import com.example.data.filterMovementsForStockPeriod
 import com.example.data.formatCompactRupiah
 import com.example.data.formatNumber
 import com.example.data.formatRupiah
+import com.example.data.resolveCurrentStockMonth
 import com.example.ui.theme.JetBrainsMonoFamily
 
 @Composable
-fun IndukChannelBranchesSection(
-    channelFilter: ChannelFilter,
-    selectedYear: Int,
-    stores: List<StoreOutlet>,
-    entries: List<DailySaleEntry>,
-    movements: List<StockMovement>,
-    ramayanaYearRev: Long,
-    matahariYearRev: Long,
-    onSelectChannelFilter: (ChannelFilter) -> Unit,
-    onOpenDailyForStore: (StoreOutlet) -> Unit,
-    onOpenMovementForStore: (StoreOutlet, MovementType) -> Unit,
-    onManageBranches: (SalesChannel) -> Unit,
-    onOpenPendingForStore: (StoreOutlet) -> Unit = {},
-    isOwner: Boolean = true
-) {
-    val activeStores = stores.filter { it.active }
-    val ramayanaBranches = activeStores
-        .filter { it.resolvedChannel == SalesChannel.RAMAYANA }
-        .sortedBy { it.name.lowercase() }
-    val matahariBranches = activeStores
-        .filter { it.resolvedChannel == SalesChannel.MATAHARI }
-        .sortedBy { it.name.lowercase() }
-
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = if (isOwner) "Induk Dashboard & Cabang" else "Cabang RAMAYANA dkk",
-                    style = MaterialTheme.typography.titleMedium
-                )
-                Text(
-                    text = if (isOwner) {
-                        "Pemantauan stok & performa cabang RAMAYANA dkk / MATAHARI"
-                    } else {
-                        "Daftar cabang RAMAYANA dkk · Input penjualan, terima barang & mutasi"
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-        }
-
-        if (!isOwner) {
-            // SPG / SPV Mode: Render RAMAYANA dkk branch cards directly (no Induk wrapper)
-            val branchSnapshots = ramayanaBranches.map { computeStoreStockSnapshot(it, entries, movements) }
-            val totalRemReg = branchSnapshots.sumOf { it.remainingReg }
-            val totalRemNew = branchSnapshots.sumOf { it.remainingNew }
-            val soldQty = branchSnapshots.sumOf { it.soldTotal }
-            val totalEndStock = branchSnapshots.sumOf { it.remainingTotal }
-
-            if (ramayanaBranches.isNotEmpty()) {
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.28f),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        modifier = Modifier.padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(
-                                text = "Ringkasan Stok Cabang (${ramayanaBranches.size})",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer
-                            )
-                            Text(
-                                text = "Akhir: ${formatNumber(totalEndStock)} pcs",
-                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
-                                fontWeight = FontWeight.Bold,
-                                color = if (totalEndStock < 0L) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onPrimaryContainer
-                            )
-                        }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            MiniSummaryStat("Sisa Reg", formatNumber(totalRemReg), Modifier.weight(1f))
-                            MiniSummaryStat("Sisa Baru", formatNumber(totalRemNew), Modifier.weight(1f))
-                            MiniSummaryStat("Terjual", formatNumber(soldQty), Modifier.weight(1f))
-                        }
-                    }
-                }
-            }
-
-            if (branchSnapshots.isEmpty()) {
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(
-                        text = "Belum ada cabang RAMAYANA dkk yang tersedia.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(14.dp)
-                    )
-                }
-            } else {
-                branchSnapshots.forEach { snap ->
-                    BranchCardItem(
-                        snap = snap,
-                        isRamayana = true,
-                        isOwner = false,
-                        onOpenDailyForStore = onOpenDailyForStore,
-                        onOpenMovementForStore = onOpenMovementForStore,
-                        onOpenPendingForStore = onOpenPendingForStore
-                    )
-                }
-            }
-        } else {
-            // Owner Mode: Dual Induk Dashboard & Cabang (read-only stock summaries)
-            IndukChannelCard(
-                channel = SalesChannel.RAMAYANA,
-                year = selectedYear,
-                yearRevenue = ramayanaYearRev,
-                branches = ramayanaBranches,
-                entries = entries,
-                movements = movements,
-                expanded = channelFilter == ChannelFilter.RAMAYANA,
-                onToggleExpand = {
-                    onSelectChannelFilter(
-                        if (channelFilter == ChannelFilter.RAMAYANA) ChannelFilter.ALL
-                        else ChannelFilter.RAMAYANA
-                    )
-                },
-                onOpenDailyForStore = onOpenDailyForStore,
-                onOpenMovementForStore = onOpenMovementForStore,
-                onAddBranch = { onManageBranches(SalesChannel.RAMAYANA) },
-                onOpenPendingForStore = onOpenPendingForStore,
-                isOwner = true
-            )
-
-            IndukChannelCard(
-                channel = SalesChannel.MATAHARI,
-                year = selectedYear,
-                yearRevenue = matahariYearRev,
-                branches = matahariBranches,
-                entries = entries,
-                movements = movements,
-                expanded = channelFilter == ChannelFilter.MATAHARI,
-                onToggleExpand = {
-                    onSelectChannelFilter(
-                        if (channelFilter == ChannelFilter.MATAHARI) ChannelFilter.ALL
-                        else ChannelFilter.MATAHARI
-                    )
-                },
-                onOpenDailyForStore = onOpenDailyForStore,
-                onOpenMovementForStore = onOpenMovementForStore,
-                onAddBranch = { onManageBranches(SalesChannel.MATAHARI) },
-                onOpenPendingForStore = onOpenPendingForStore,
-                isOwner = true
-            )
-        }
-    }
-}
-
-@Composable
-private fun IndukChannelCard(
+fun IndukCardHeader(
     channel: SalesChannel,
     year: Int,
     yearRevenue: Long,
     branches: List<StoreOutlet>,
-    entries: List<DailySaleEntry>,
-    movements: List<StockMovement>,
+    snapshots: List<com.example.data.StoreStockSnapshot>,
     expanded: Boolean,
-    onToggleExpand: () -> Unit,
-    onOpenDailyForStore: (StoreOutlet) -> Unit,
-    onOpenMovementForStore: (StoreOutlet, MovementType) -> Unit,
-    onAddBranch: () -> Unit,
-    onOpenPendingForStore: (StoreOutlet) -> Unit = {},
-    isOwner: Boolean = true
+    onToggleExpand: () -> Unit
 ) {
     val isRamayana = channel == SalesChannel.RAMAYANA
-    val accentBg = if (isRamayana) {
-        MaterialTheme.colorScheme.primaryContainer
-    } else {
-        MaterialTheme.colorScheme.secondaryContainer
-    }
-    val accentFg = if (isRamayana) {
-        MaterialTheme.colorScheme.onPrimaryContainer
-    } else {
-        MaterialTheme.colorScheme.onSecondaryContainer
-    }
+    val accentBg = if (isRamayana) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.secondaryContainer
+    val accentFg = if (isRamayana) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSecondaryContainer
     val borderColor = if (expanded) {
         if (isRamayana) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondary
     } else {
         MaterialTheme.colorScheme.outlineVariant
     }
-
-    val branchSnapshots = branches.map { computeStoreStockSnapshot(it, entries, movements) }
-    val totalRemReg = branchSnapshots.sumOf { it.remainingReg }
-    val totalRemNew = branchSnapshots.sumOf { it.remainingNew }
-    val soldQty = branchSnapshots.sumOf { it.soldTotal }
-    val soldRev = branchSnapshots.sumOf { it.soldRev }
-    val totalEndStock = branchSnapshots.sumOf { it.remainingTotal }
-    val totalTarget = branches.sumOf { it.targetRevenue }
-    val totalPendingCount = branchSnapshots.sumOf { it.pendingIncomingCount }
+    val totalPendingCount = snapshots.sumOf { it.pendingIncomingCount }
 
     Surface(
         shape = RoundedCornerShape(20.dp),
@@ -275,188 +90,172 @@ private fun IndukChannelCard(
             .fillMaxWidth()
             .testTag("induk_card_${channel.name}")
     ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            // Clickable Induk Header
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { onToggleExpand() }
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
-                verticalAlignment = Alignment.CenterVertically
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { onToggleExpand() }
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = accentBg,
+                modifier = Modifier.size(44.dp)
             ) {
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = accentBg,
-                    modifier = Modifier.size(44.dp)
+                Icon(
+                    imageVector = Icons.Rounded.Business,
+                    contentDescription = null,
+                    tint = accentFg,
+                    modifier = Modifier.padding(10.dp)
+                )
+            }
+            Spacer(modifier = Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Business,
-                        contentDescription = null,
-                        tint = accentFg,
-                        modifier = Modifier.padding(10.dp)
-                    )
-                }
-                Spacer(modifier = Modifier.width(12.dp))
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Text(
-                            text = channel.displayName,
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Surface(
-                            shape = RoundedCornerShape(6.dp),
-                            color = accentBg.copy(alpha = 0.7f)
-                        ) {
-                            Text(
-                                text = "INDUK",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = accentFg,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
-                            )
-                        }
-                        if (totalPendingCount > 0) {
-                            Surface(
-                                shape = RoundedCornerShape(6.dp),
-                                color = MaterialTheme.colorScheme.secondaryContainer
-                            ) {
-                                Text(
-                                    text = "$totalPendingCount PENDING",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
-                                )
-                            }
-                        }
-                    }
                     Text(
-                        text = "${branches.size} toko cabang · Omzet $year: Rp ${formatCompactRupiah(yearRevenue)}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        text = channel.displayName,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                }
-                Icon(
-                    imageVector = if (expanded) Icons.Rounded.ExpandMore else Icons.Rounded.ChevronRight,
-                    contentDescription = if (expanded) "Tutup cabang ${channel.displayName}" else "Buka cabang ${channel.displayName}",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-
-            // Expanded Branch List Inside Induk
-            AnimatedVisibility(
-                visible = expanded,
-                enter = expandVertically() + fadeIn(),
-                exit = shrinkVertically() + fadeOut()
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-
-                    // Induk Aggregate Summary Strip
                     Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = accentBg.copy(alpha = 0.32f),
-                        modifier = Modifier.fillMaxWidth()
+                        shape = RoundedCornerShape(6.dp),
+                        color = accentBg.copy(alpha = 0.7f)
                     ) {
-                        Column(
-                            modifier = Modifier.padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Text(
-                                    text = "Ringkasan Stok Induk",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = accentFg
-                                )
-                                Text(
-                                    text = "Akhir: ${formatNumber(totalEndStock)} pcs",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (totalEndStock < 0L) MaterialTheme.colorScheme.error else accentFg
-                                )
-                            }
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                MiniSummaryStat("Sisa Reg", "${formatNumber(totalRemReg)}", Modifier.weight(1f))
-                                MiniSummaryStat("Sisa Baru", "${formatNumber(totalRemNew)}", Modifier.weight(1f))
-                                MiniSummaryStat("Terjual", "${formatNumber(soldQty)}", Modifier.weight(1f))
-                            }
-                            if (isOwner && totalTarget > 0L) {
-                                val pct = (soldRev.toFloat() / totalTarget.toFloat()).coerceIn(0f, 1f)
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
-                                    Text(
-                                        text = "Aktual vs Target Cabang",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                    Text(
-                                        text = "${formatCompactRupiah(soldRev)} / ${formatCompactRupiah(totalTarget)}",
-                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
-                                        fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    )
-                                }
-                                LinearProgressIndicator(
-                                    progress = { pct },
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(6.dp)
-                                        .clip(RoundedCornerShape(3.dp)),
-                                    color = if (isRamayana) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondary,
-                                    trackColor = MaterialTheme.colorScheme.surfaceContainerLowest,
-                                    strokeCap = StrokeCap.Round
-                                )
-                            }
-                        }
+                        Text(
+                            text = "INDUK",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = accentFg,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                        )
                     }
-
-                    // Branch list
-                    if (branches.isEmpty()) {
+                    if (totalPendingCount > 0) {
                         Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerLow,
-                            modifier = Modifier.fillMaxWidth()
+                            shape = RoundedCornerShape(6.dp),
+                            color = MaterialTheme.colorScheme.secondaryContainer
                         ) {
                             Text(
-                                text = "Belum ada cabang di dalam ${channel.displayName} pada data sinkronisasi saat ini.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(12.dp)
+                                text = "$totalPendingCount PENDING",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
                             )
                         }
-                    } else {
-                        branchSnapshots.forEach { snap ->
-                            BranchCardItem(
-                                snap = snap,
-                                isRamayana = isRamayana,
-                                isOwner = isOwner,
-                                onOpenDailyForStore = onOpenDailyForStore,
-                                onOpenMovementForStore = onOpenMovementForStore,
-                                onOpenPendingForStore = onOpenPendingForStore
+                    }
+                }
+                Text(
+                    text = "${branches.size} toko cabang · Omzet $year: Rp ${formatCompactRupiah(yearRevenue)}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Icon(
+                imageVector = if (expanded) Icons.Rounded.ExpandMore else Icons.Rounded.ChevronRight,
+                contentDescription = if (expanded) "Tutup cabang ${channel.displayName}" else "Buka cabang ${channel.displayName}",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+@Composable
+fun IndukSummaryStrip(
+    channel: SalesChannel,
+    snapshots: List<com.example.data.StoreStockSnapshot>,
+    targetRevenue: Long,
+    isOwner: Boolean
+) {
+    val isRamayana = channel == SalesChannel.RAMAYANA
+    val accentBg = if (isRamayana) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.secondaryContainer
+    val accentFg = if (isRamayana) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSecondaryContainer
+    val totalRemReg = snapshots.sumOf { it.remainingReg }
+    val totalRemNew = snapshots.sumOf { it.remainingNew }
+    val soldQty = snapshots.sumOf { it.soldTotal }
+    val soldRev = snapshots.sumOf { it.soldRev }
+    val totalEndStock = snapshots.sumOf { it.remainingTotal }
+
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLowest,
+        border = BorderStroke(1.dp, accentBg.copy(alpha = 0.5f)),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = accentBg.copy(alpha = 0.32f),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "Ringkasan Stok Induk",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = accentFg
+                        )
+                        Text(
+                            text = "Akhir: ${formatNumber(totalEndStock)} pcs",
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+                            fontWeight = FontWeight.Bold,
+                            color = if (totalEndStock < 0L) MaterialTheme.colorScheme.error else accentFg
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        MiniSummaryStat("Sisa Reg", "${formatNumber(totalRemReg)}", Modifier.weight(1f))
+                        MiniSummaryStat("Sisa Baru", "${formatNumber(totalRemNew)}", Modifier.weight(1f))
+                        MiniSummaryStat("Terjual", "${formatNumber(soldQty)}", Modifier.weight(1f))
+                    }
+                    if (isOwner && targetRevenue > 0L) {
+                        val pct = (soldRev.toFloat() / targetRevenue.toFloat()).coerceIn(0f, 1f)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "Aktual vs Target Cabang",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = "${formatCompactRupiah(soldRev)} / ${formatCompactRupiah(targetRevenue)}",
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface
                             )
                         }
+                        LinearProgressIndicator(
+                            progress = { pct },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(6.dp)
+                                .clip(RoundedCornerShape(3.dp)),
+                            color = if (isRamayana) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondary,
+                            trackColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+                            strokeCap = StrokeCap.Round
+                        )
                     }
                 }
             }
@@ -465,7 +264,23 @@ private fun IndukChannelCard(
 }
 
 @Composable
-private fun BranchCardItem(
+fun IndukEmptyCard(channel: SalesChannel) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Text(
+            text = "Belum ada cabang di dalam ${channel.displayName} pada data sinkronisasi saat ini.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(12.dp)
+        )
+    }
+}
+
+@Composable
+fun BranchCardItem(
     snap: com.example.data.StoreStockSnapshot,
     isRamayana: Boolean,
     isOwner: Boolean,
@@ -698,7 +513,7 @@ private fun BranchCardItem(
 }
 
 @Composable
-private fun MiniSummaryStat(label: String, value: String, modifier: Modifier = Modifier) {
+fun MiniSummaryStat(label: String, value: String, modifier: Modifier = Modifier) {
     Surface(
         modifier = modifier,
         shape = RoundedCornerShape(10.dp),
@@ -712,6 +527,141 @@ private fun MiniSummaryStat(label: String, value: String, modifier: Modifier = M
                 fontWeight = FontWeight.Bold,
                 maxLines = 1
             )
+        }
+    }
+}
+
+@Composable
+fun IndukChannelBranchesSection(
+    channelFilter: ChannelFilter,
+    selectedYear: Int,
+    stores: List<StoreOutlet>,
+    entries: List<DailySaleEntry>,
+    movements: List<StockMovement>,
+    ramayanaYearRev: Long,
+    matahariYearRev: Long,
+    onSelectChannelFilter: (ChannelFilter) -> Unit,
+    onOpenDailyForStore: (StoreOutlet) -> Unit,
+    onOpenMovementForStore: (StoreOutlet, MovementType) -> Unit,
+    onManageBranches: (SalesChannel) -> Unit,
+    onOpenPendingForStore: (StoreOutlet) -> Unit = {},
+    isOwner: Boolean = true
+) {
+    val activeStores = stores.filter { it.active }
+    val ramayanaBranches = activeStores
+        .filter { it.resolvedChannel == SalesChannel.RAMAYANA }
+        .sortedBy { it.name.lowercase() }
+    val matahariBranches = activeStores
+        .filter { it.resolvedChannel == SalesChannel.MATAHARI }
+        .sortedBy { it.name.lowercase() }
+
+    val activeStockMonth = remember(entries, movements, selectedYear) {
+        resolveCurrentStockMonth(entries, movements, selectedYear)
+    }
+    val stockEntries = remember(entries, activeStockMonth, selectedYear) {
+        filterEntriesForStockPeriod(entries, selectedYear, activeStockMonth)
+    }
+    val stockMovements = remember(movements, activeStockMonth, selectedYear) {
+        filterMovementsForStockPeriod(movements, selectedYear, activeStockMonth)
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = if (isOwner) "Induk Dashboard & Cabang" else "Cabang RAMAYANA dkk",
+                    style = MaterialTheme.typography.titleMedium
+                )
+                Text(
+                    text = if (isOwner) {
+                        "Pemantauan stok & performa cabang RAMAYANA dkk / MATAHARI"
+                    } else {
+                        "Daftar cabang RAMAYANA dkk · Input penjualan, terima barang & mutasi"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+
+        if (!isOwner) {
+            // SPG / SPV Mode: Render RAMAYANA dkk branch cards directly (no Induk wrapper)
+            val branchSnapshots = ramayanaBranches.map { computeStoreStockSnapshot(it, stockEntries, stockMovements) }
+            val totalRemReg = branchSnapshots.sumOf { it.remainingReg }
+            val totalRemNew = branchSnapshots.sumOf { it.remainingNew }
+            val soldQty = branchSnapshots.sumOf { it.soldTotal }
+            val totalEndStock = branchSnapshots.sumOf { it.remainingTotal }
+
+            if (ramayanaBranches.isNotEmpty()) {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.28f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "Ringkasan Stok Cabang (${ramayanaBranches.size})",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                            Text(
+                                text = "Akhir: ${formatNumber(totalEndStock)} pcs",
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+                                fontWeight = FontWeight.Bold,
+                                color = if (totalEndStock < 0L) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            MiniSummaryStat("Sisa Reg", formatNumber(totalRemReg), Modifier.weight(1f))
+                            MiniSummaryStat("Sisa Baru", formatNumber(totalRemNew), Modifier.weight(1f))
+                            MiniSummaryStat("Terjual", formatNumber(soldQty), Modifier.weight(1f))
+                        }
+                    }
+                }
+            }
+
+            if (branchSnapshots.isEmpty()) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "Belum ada cabang RAMAYANA dkk yang tersedia.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(14.dp)
+                    )
+                }
+            } else {
+                branchSnapshots.forEach { snap ->
+                    BranchCardItem(
+                        snap = snap,
+                        isRamayana = true,
+                        isOwner = false,
+                        onOpenDailyForStore = onOpenDailyForStore,
+                        onOpenMovementForStore = onOpenMovementForStore,
+                        onOpenPendingForStore = onOpenPendingForStore
+                    )
+                }
+            }
         }
     }
 }

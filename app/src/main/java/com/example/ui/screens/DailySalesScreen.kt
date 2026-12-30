@@ -75,6 +75,7 @@ import androidx.compose.material3.SelectableDates
 import com.example.data.DailySaleEntry
 import com.example.data.DailySaleItemDraft
 import com.example.data.DiscountPreset
+import com.example.data.DiscountScheme
 import com.example.data.EntryStatus
 import com.example.data.FirestoreSyncState
 import com.example.data.MovementType
@@ -89,10 +90,12 @@ import com.example.data.UiState
 import com.example.data.buildDailyRecapShareText
 import com.example.data.computeStoreStockSnapshot
 import com.example.data.dateKeyFromDate
+import com.example.data.defaultDiscountSchemes
 import com.example.data.filterEntriesForStockPeriod
 import com.example.data.filterMovementsForStockPeriod
 import com.example.data.formatDateDisplay
 import com.example.data.formatDateTime
+import com.example.data.formatDiscountLabel
 import com.example.data.formatNumber
 import com.example.data.formatRupiah
 import com.example.data.monthFullName
@@ -171,6 +174,7 @@ fun DailySalesScreen(
         onDone: () -> Unit
     ) -> Unit = { _, _, _, _, _, _, _, _ -> },
     onDeleteStockMovement: (String) -> Unit,
+    onEditStockMovement: ((movementId: String, dateKey: String, qty: Long, unitPrice: Long, note: String, stockBucket: StockBucket?, productCategory: ProductCategory?, onDone: () -> Unit) -> Unit)? = null,
     onSaveEntry: (
         existingId: String?,
         channel: SalesChannel,
@@ -200,13 +204,18 @@ fun DailySalesScreen(
         status: EntryStatus,
         onDone: () -> Unit
     ) -> Unit = { _, _, _, _, _, _, _, _ -> },
+    discountSchemes: List<DiscountScheme> = defaultDiscountSchemes(),
     isOwner: Boolean = true,
+    canEditSavedReturns: Boolean = isOwner,
     restrictToCurrentMonth2026: Boolean = false,
     assignedStoreIds: List<String> = emptyList(),
     syncState: FirestoreSyncState = FirestoreSyncState(),
     onRefreshData: () -> Unit = {}
 ) {
     val context = LocalContext.current
+    val availableSchemes = remember(discountSchemes) {
+        discountSchemes.ifEmpty { defaultDiscountSchemes() }
+    }
     val lockedMonth = remember { parseDateKeyParts(todayDateKey()).second }
     val rawMovements = (stockMovementsState as? UiState.Success)?.data.orEmpty()
     val allMovements = remember(rawMovements, restrictToCurrentMonth2026, lockedMonth) {
@@ -234,7 +243,7 @@ fun DailySalesScreen(
     var selectedStoreName by remember { mutableStateOf("") }
     var selectedCategory by remember { mutableStateOf(ProductCategory.COUNTER) }
     var selectedStockBucket by remember { mutableStateOf(StockBucket.REGULAR) }
-    var selectedDiscount by remember { mutableStateOf(DiscountPreset.NONE) }
+    var selectedScheme by remember { mutableStateOf(defaultBaseScheme(availableSchemes)) }
     var spgName by remember { mutableStateOf("") }
     var dateKey by remember { mutableStateOf(todayDateKey()) }
     var qtyText by remember { mutableStateOf("1") }
@@ -281,12 +290,20 @@ fun DailySalesScreen(
         }
     }
 
+    LaunchedEffect(availableSchemes, editingId) {
+        if (editingId == null) {
+            val matched = availableSchemes.firstOrNull { it.id == selectedScheme.id }
+                ?: availableSchemes.firstOrNull { it.label.equals(selectedScheme.label, ignoreCase = true) }
+            selectedScheme = matched ?: defaultBaseScheme(availableSchemes)
+        }
+    }
+
     val (activeYear, activeMonth) = parseDateKeyParts(dateKey)
     val qtyValue = parseLongInput(qtyText, 10_000_000L)
     val unitPriceValue = parseLongInput(unitPriceText, 100_000_000_000L)
     val subtotalValue = qtyValue * unitPriceValue
-    val discountValue = selectedDiscount.discountAmount(subtotalValue)
-    val netTotalValue = selectedDiscount.netAmount(subtotalValue)
+    val discountValue = selectedScheme.discountAmount(subtotalValue)
+    val netTotalValue = selectedScheme.netAmount(subtotalValue)
     val netUnitAsp = if (qtyValue > 0L) netTotalValue / qtyValue else 0L
 
     fun loadEntryIntoForm(entry: DailySaleEntry) {
@@ -298,7 +315,7 @@ fun DailySalesScreen(
         selectedStoreName = entry.storeName.ifBlank { entry.resolvedChannel.displayName }
         selectedCategory = entry.resolvedCategory
         selectedStockBucket = entry.resolvedBucket
-        selectedDiscount = DiscountPreset.fromLabel(entry.discountLabel)
+        selectedScheme = resolveSchemeForEntry(entry, availableSchemes)
         spgName = entry.spgName
         dateKey = entry.dateKey
         qtyText = entry.qty.coerceAtLeast(1L).toString()
@@ -465,7 +482,7 @@ fun DailySalesScreen(
                                     editingId = null
                                     qtyText = "1"
                                     unitPriceText = ""
-                                    selectedDiscount = DiscountPreset.NONE
+                                    selectedScheme = defaultBaseScheme(availableSchemes)
                                 }) {
                                     Text("Batal Edit")
                                 }
@@ -772,7 +789,7 @@ fun DailySalesScreen(
                             )
                         }
 
-                        // Preset Discount Buttons (Normal, 20%, 30%, 50%, 60%, 10+20%, 50+20%)
+                        // Dynamic Discount Scheme Buttons (Configured by Supervisor/Owner in Firestore)
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text(
                                 text = "Pilih Diskon",
@@ -783,29 +800,34 @@ fun DailySalesScreen(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
-                                DiscountPreset.entries.forEach { preset ->
+                                availableSchemes.forEach { scheme ->
+                                    val isSelected = selectedScheme.id == scheme.id ||
+                                        (selectedScheme.firstPct == scheme.firstPct &&
+                                            selectedScheme.secondPct == scheme.secondPct &&
+                                            selectedScheme.label.equals(scheme.label, ignoreCase = true))
+                                    val isNormal = scheme.firstPct == 0 && scheme.secondPct == 0
                                     FilterChip(
-                                        selected = selectedDiscount == preset,
-                                        onClick = { selectedDiscount = preset },
+                                        selected = isSelected,
+                                        onClick = { selectedScheme = scheme },
                                         label = {
                                             Text(
-                                                text = preset.label,
-                                                fontWeight = if (selectedDiscount == preset) FontWeight.Bold else FontWeight.Medium
+                                                text = scheme.label,
+                                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
                                             )
                                         },
                                         colors = FilterChipDefaults.filterChipColors(
-                                            selectedContainerColor = if (preset == DiscountPreset.NONE) {
+                                            selectedContainerColor = if (isNormal) {
                                                 MaterialTheme.colorScheme.surfaceContainerHigh
                                             } else {
                                                 MaterialTheme.colorScheme.secondaryContainer
                                             },
-                                            selectedLabelColor = if (preset == DiscountPreset.NONE) {
+                                            selectedLabelColor = if (isNormal) {
                                                 MaterialTheme.colorScheme.onSurface
                                             } else {
                                                 MaterialTheme.colorScheme.onSecondaryContainer
                                             }
                                         ),
-                                        modifier = Modifier.testTag("discount_preset_${preset.name}")
+                                        modifier = Modifier.testTag("discount_scheme_${scheme.id}")
                                     )
                                 }
                             }
@@ -841,8 +863,9 @@ fun DailySalesScreen(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
-                                    val effText = if (selectedDiscount != DiscountPreset.NONE) {
-                                        "Diskon ${selectedDiscount.label} (efektif ${selectedDiscount.effectivePercent().toInt()}%)"
+                                    val effText = if (selectedScheme.firstPct > 0 || selectedScheme.secondPct > 0) {
+                                        val effPct = kotlin.math.round(selectedScheme.effectivePercent()).toInt()
+                                        "Diskon ${selectedScheme.label} (efektif $effPct%)"
                                     } else {
                                         "Diskon"
                                     }
@@ -954,13 +977,13 @@ fun DailySalesScreen(
                                                                 modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
                                                             )
                                                         }
-                                                        if (cartItem.discount != DiscountPreset.NONE) {
+                                                        if (cartItem.resolvedScheme.storedLabel.isNotBlank()) {
                                                             Surface(
                                                                 shape = RoundedCornerShape(4.dp),
                                                                 color = MaterialTheme.colorScheme.errorContainer
                                                             ) {
                                                                 Text(
-                                                                    text = cartItem.discount.label,
+                                                                    text = cartItem.resolvedScheme.label,
                                                                     style = MaterialTheme.typography.labelSmall,
                                                                     color = MaterialTheme.colorScheme.onErrorContainer,
                                                                     modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
@@ -987,7 +1010,7 @@ fun DailySalesScreen(
                                                             editingCartIndex = index
                                                             selectedCategory = cartItem.category
                                                             selectedStockBucket = cartItem.bucket
-                                                            selectedDiscount = cartItem.discount
+                                                            selectedScheme = cartItem.resolvedScheme
                                                             qtyText = cartItem.qtyText
                                                             unitPriceText = cartItem.priceText
                                                         },
@@ -1008,7 +1031,7 @@ fun DailySalesScreen(
                                                                     editingCartIndex = null
                                                                     qtyText = "1"
                                                                     unitPriceText = ""
-                                                                    selectedDiscount = DiscountPreset.NONE
+                                                                    selectedScheme = defaultBaseScheme(availableSchemes)
                                                                 }
                                                                 editingCartIndex != null && editingCartIndex!! > index -> {
                                                                     editingCartIndex = editingCartIndex!! - 1
@@ -1034,7 +1057,7 @@ fun DailySalesScreen(
                                                 editingCartIndex = null
                                                 qtyText = "1"
                                                 unitPriceText = ""
-                                                selectedDiscount = DiscountPreset.NONE
+                                                selectedScheme = defaultBaseScheme(availableSchemes)
                                             },
                                             modifier = Modifier.align(Alignment.End)
                                         ) {
@@ -1057,7 +1080,7 @@ fun DailySalesScreen(
                                                 id = editingCartIndex?.let { cartItems.getOrNull(it)?.id } ?: java.util.UUID.randomUUID().toString(),
                                                 category = selectedCategory,
                                                 bucket = selectedStockBucket,
-                                                discount = selectedDiscount,
+                                                discountScheme = selectedScheme,
                                                 qtyText = qtyText,
                                                 priceText = unitPriceText
                                             )
@@ -1070,7 +1093,7 @@ fun DailySalesScreen(
                                             editingCartIndex = null
                                             qtyText = "1"
                                             unitPriceText = ""
-                                            selectedDiscount = DiscountPreset.NONE
+                                            selectedScheme = defaultBaseScheme(availableSchemes)
                                         }
                                     },
                                     enabled = qtyValue > 0L && unitPriceValue > 0L,
@@ -1094,7 +1117,7 @@ fun DailySalesScreen(
                                             DailySaleItemDraft(
                                                 category = selectedCategory,
                                                 bucket = selectedStockBucket,
-                                                discount = selectedDiscount,
+                                                discountScheme = selectedScheme,
                                                 qtyText = qtyText,
                                                 priceText = unitPriceText
                                             )
@@ -1118,7 +1141,7 @@ fun DailySalesScreen(
                                             editingCartIndex = null
                                             qtyText = "1"
                                             unitPriceText = ""
-                                            selectedDiscount = DiscountPreset.NONE
+                                            selectedScheme = defaultBaseScheme(availableSchemes)
                                         }
                                     },
                                     enabled = !isSaving && totalBatchCount > 0,
@@ -1150,7 +1173,7 @@ fun DailySalesScreen(
                                         dateKey,
                                         qtyValue,
                                         unitPriceValue,
-                                        selectedDiscount.storedLabel,
+                                        selectedScheme.storedLabel,
                                         discountValue,
                                         selectedCategory,
                                         selectedStockBucket,
@@ -1161,7 +1184,7 @@ fun DailySalesScreen(
                                         editingId = null
                                         qtyText = "1"
                                         unitPriceText = ""
-                                        selectedDiscount = DiscountPreset.NONE
+                                        selectedScheme = defaultBaseScheme(availableSchemes)
                                     }
                                 },
                                 enabled = !isSaving && qtyValue > 0L && unitPriceValue > 0L,
@@ -1469,7 +1492,9 @@ fun DailySalesScreen(
             onSaveMovement = onSaveStockMovement,
             onSaveStockMovementsBatch = onSaveStockMovementsBatch,
             onDeleteMovement = if (isOwner) onDeleteStockMovement else ({}),
+            onEditMovement = if (isOwner || canEditSavedReturns) onEditStockMovement else null,
             isOwner = isOwner,
+            canEditSavedReturns = isOwner || canEditSavedReturns,
             restrictToCurrentMonth2026 = restrictToCurrentMonth2026
         )
     }
@@ -1679,4 +1704,48 @@ private fun DailyHistoryCard(
             }
         }
     }
+}
+
+private fun defaultBaseScheme(schemes: List<DiscountScheme>): DiscountScheme =
+    schemes.firstOrNull { it.firstPct == 0 && it.secondPct == 0 }
+        ?: schemes.firstOrNull()
+        ?: defaultDiscountSchemes().first()
+
+private fun resolveSchemeForEntry(
+    entry: DailySaleEntry,
+    schemes: List<DiscountScheme>
+): DiscountScheme {
+    val cleanLabel = entry.discountLabel.trim()
+    if (cleanLabel.isEmpty()) return defaultBaseScheme(schemes)
+    schemes.firstOrNull {
+        it.label.equals(cleanLabel, ignoreCase = true) ||
+            it.storedLabel.equals(cleanLabel, ignoreCase = true)
+    }?.let { return it }
+    val digits = cleanLabel.removeSuffix("%").split("+").mapNotNull { it.trim().toIntOrNull() }
+    if (digits.size == 1) {
+        return DiscountScheme(
+            id = "legacy_${digits[0]}",
+            label = formatDiscountLabel(digits[0], 0),
+            firstPct = digits[0].coerceIn(0, 100),
+            secondPct = 0,
+            active = true
+        )
+    }
+    if (digits.size >= 2) {
+        return DiscountScheme(
+            id = "legacy_${digits[0]}_${digits[1]}",
+            label = formatDiscountLabel(digits[0], digits[1]),
+            firstPct = digits[0].coerceIn(0, 100),
+            secondPct = digits[1].coerceIn(0, 100),
+            active = true
+        )
+    }
+    val preset = DiscountPreset.fromLabel(cleanLabel)
+    return DiscountScheme(
+        id = "preset_${preset.name.lowercase()}",
+        label = preset.label,
+        firstPct = preset.firstPct,
+        secondPct = preset.secondPct,
+        active = true
+    )
 }

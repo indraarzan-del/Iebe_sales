@@ -82,6 +82,20 @@ service cloud.firestore {
              d.spgRoleMap[e] == 'GUDANG';
     }
 
+    function isSpvDoc(d, e) {
+      return 'spgRoleMap' in d &&
+             d.spgRoleMap is map &&
+             e in d.spgRoleMap &&
+             d.spgRoleMap[e] == 'SPV';
+    }
+
+    function isAssignedSpv(ownerUid) {
+      return hasVerifiedEmail() &&
+             exists(/databases/$(database)/documents/users/$(ownerUid)) &&
+             isAssignedSpgDoc(ownerDoc(ownerUid), authEmailLower()) &&
+             isSpvDoc(ownerDoc(ownerUid), authEmailLower());
+    }
+
     function isAssignedSpg(ownerUid) {
       return hasVerifiedEmail() &&
              exists(/databases/$(database)/documents/users/$(ownerUid)) &&
@@ -150,7 +164,30 @@ service cloud.firestore {
              (isGudangDoc(d, e)
                ? (data.type in ['TRANSFER_IN', 'TRANSFER_OUT', 'RETURN_NEW', 'RETURN_OLD', 'OUT_RETURN', 'IN_NEW', 'IN_REGULAR'] ||
                   (data.type == 'STOK_AWAL' && data.storeId in ['HO', 'GUDANG_HO']))
-               : data.type in ['IN_NEW', 'IN_REGULAR', 'TRANSFER_IN', 'TRANSFER_OUT', 'OUT_RETURN']);
+               : (isSpvDoc(d, e)
+                   ? data.type in ['IN_NEW', 'IN_REGULAR', 'TRANSFER_IN', 'TRANSFER_OUT', 'RETURN_NEW', 'RETURN_OLD', 'OUT_RETURN']
+                   : data.type in ['IN_NEW', 'IN_REGULAR', 'TRANSFER_IN', 'TRANSFER_OUT', 'OUT_RETURN']));
+    }
+
+    function isReturnEditRoleAllowed(d, e) {
+      return ('spgEmails' in d) &&
+             d.spgEmails is list &&
+             (!('ownerEmail' in d) || d.ownerEmail == 'indraarzan@gmail.com') &&
+             (e in d.spgEmails) &&
+             ('spgRoleMap' in d) &&
+             d.spgRoleMap is map &&
+             (e in d.spgRoleMap) &&
+             (d.spgRoleMap[e] == 'SPV' || d.spgRoleMap[e] == 'GUDANG') &&
+             (!('spgStoreMap' in d) || !(d.spgStoreMap is map) || !(e in d.spgStoreMap) ||
+              (d.spgStoreMap[e] is string && (d.spgStoreMap[e] == '' || existing().storeId == d.spgStoreMap[e])) ||
+              (d.spgStoreMap[e] is list && (d.spgStoreMap[e].size() == 0 || existing().storeId in d.spgStoreMap[e])) ||
+              (d.spgRoleMap[e] == 'GUDANG' && existing().storeId in ['HO', 'GUDANG_HO']));
+    }
+
+    function canEditSavedReturnMovement(ownerUid) {
+      return hasVerifiedEmail() &&
+             exists(/databases/$(database)/documents/users/$(ownerUid)) &&
+             isReturnEditRoleAllowed(ownerDoc(ownerUid), authEmailLower());
     }
 
     function canManageGudangStokAwal(ownerUid) {
@@ -163,12 +200,13 @@ service cloud.firestore {
              'spgRoleMap' in d && d.spgRoleMap[e] == 'GUDANG' &&
              incoming().storeId in ['HO', 'GUDANG_HO'] &&
              incoming().diff(existing()).affectedKeys().hasOnly([
-               'dateKey', 'year', 'monthIndex', 'sku', 'productCategory',
+               'dateKey', 'year', 'monthIndex', 'sku', 'size', 'productCategory',
                'stockBucket', 'qty', 'note', 'submittedByEmail', 'updatedAt'
              ]) &&
              incoming().dateKey is string && incoming().dateKey.size() == 10 &&
              incoming().qty is int && incoming().qty >= 0 && incoming().qty <= 10000000 &&
              (!('sku' in incoming()) || (incoming().sku is string && incoming().sku.size() <= 80)) &&
+             (!('size' in incoming()) || incoming().size in ['S', 'M', 'L', '2XL', '3XL', '4XL', '5XL', '']) &&
              (!('note' in incoming()) || (incoming().note is string && incoming().note.size() <= 200)) &&
              (!('submittedByEmail' in incoming()) || incoming().submittedByEmail == e);
     }
@@ -244,7 +282,7 @@ service cloud.firestore {
              (!('ownerEmail' in data) || (data.ownerEmail is string && data.ownerEmail.size() <= 120)) &&
              (!('assignedStoreId' in data) || (data.assignedStoreId is string && (data.assignedStoreId == '' || isValidId(data.assignedStoreId)))) &&
              (!('assignedStoreIds' in data) || (data.assignedStoreIds is list && data.assignedStoreIds.size() <= 30)) &&
-             (!('role' in data) || data.role in ['SPG', 'GUDANG']);
+             (!('role' in data) || data.role in ['SPG', 'SPV', 'GUDANG']);
     }
 
     function isValidStore(data, userId) {
@@ -325,6 +363,7 @@ service cloud.firestore {
              data.monthIndex is int && data.monthIndex >= 1 && data.monthIndex <= 12 &&
              data.type in ['STOK_AWAL', 'IN_NEW', 'IN_REGULAR', 'TRANSFER_IN', 'TRANSFER_OUT', 'RETURN_NEW', 'RETURN_OLD', 'OUT_RETURN'] &&
              (!('sku' in data) || (data.sku is string && data.sku.size() <= 80)) &&
+             (!('size' in data) || data.size in ['S', 'M', 'L', '2XL', '3XL', '4XL', '5XL', '']) &&
              (!('stockBucket' in data) || (data.stockBucket in ['REGULAR', 'NEW'])) &&
              data.qty is int &&
              ((data.type == 'STOK_AWAL' && data.qty >= 0 && data.qty <= 10000000) ||
@@ -348,6 +387,27 @@ service cloud.firestore {
              (!('confirmationNote' in data) || (data.confirmationNote is string && data.confirmationNote.size() <= 300)) &&
              (!('pairedTransferOutId' in data) || (data.pairedTransferOutId is string && data.pairedTransferOutId.size() <= 128)) &&
              (!('submittedByEmail' in data) || (data.submittedByEmail is string && data.submittedByEmail.size() <= 120));
+    }
+
+    function isValidDiscountScheme(data, userId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.label is string &&
+             data.label.size() >= 1 &&
+             data.label.size() <= 24 &&
+             data.firstPct is int &&
+             data.firstPct >= 0 &&
+             data.firstPct <= 100 &&
+             data.secondPct is int &&
+             data.secondPct >= 0 &&
+             data.secondPct <= 100 &&
+             (!('description' in data) || (data.description is string && data.description.size() <= 160)) &&
+             data.active is bool &&
+             data.sortOrder is int &&
+             data.sortOrder >= 0 &&
+             data.sortOrder <= 10000 &&
+             (!('isDefault' in data) || data.isDefault is bool) &&
+             (!('updatedByEmail' in data) || (data.updatedByEmail is string && data.updatedByEmail.size() <= 120));
     }
 
     match /spg_invites/{inviteId} {
@@ -425,8 +485,8 @@ service cloud.firestore {
       }
 
       match /monthly_sheets/{rowId} {
-        allow get: if isValidId(rowId) && isOwner(userId);
-        allow list: if isOwner(userId);
+        allow get: if isValidId(rowId) && (isOwner(userId) || isAssignedSpv(userId));
+        allow list: if isOwner(userId) || isAssignedSpv(userId);
 
         allow create: if isOwner(userId) &&
                          isValidId(rowId) &&
@@ -506,7 +566,7 @@ service cloud.firestore {
                          incoming().keys().hasAll(['userId', 'storeId', 'storeName', 'channel', 'dateKey', 'year', 'monthIndex', 'type', 'qty', 'createdAt', 'updatedAt']) &&
                          incoming().keys().hasOnly([
                            'userId', 'storeId', 'storeName', 'channel', 'dateKey', 'year', 'monthIndex',
-                           'type', 'sku', 'stockBucket', 'qty', 'counterpartStoreId', 'counterpartStoreName',
+                           'type', 'sku', 'size', 'stockBucket', 'qty', 'counterpartStoreId', 'counterpartStoreName',
                            'productCategory', 'unitPrice', 'subtotal', 'note',
                            'status', 'quantitySent', 'quantityReceived', 'previousStock', 'finalStock',
                            'referenceNo', 'sentBy', 'sentAt', 'confirmedBy', 'confirmedAt', 'confirmationNote',
@@ -525,7 +585,7 @@ service cloud.firestore {
                          isValidStockMovement(incoming(), userId) &&
                          incoming().diff(existing()).affectedKeys().hasOnly([
                            'storeId', 'storeName', 'channel', 'dateKey', 'year', 'monthIndex',
-                           'type', 'sku', 'stockBucket', 'qty', 'counterpartStoreId', 'counterpartStoreName',
+                           'type', 'sku', 'size', 'stockBucket', 'qty', 'counterpartStoreId', 'counterpartStoreName',
                            'productCategory', 'unitPrice', 'subtotal', 'note',
                            'status', 'quantitySent', 'quantityReceived', 'previousStock', 'finalStock',
                            'referenceNo', 'sentBy', 'sentAt', 'confirmedBy', 'confirmedAt', 'confirmationNote',
@@ -535,6 +595,9 @@ service cloud.firestore {
         allow update: if isValidId(movementId) &&
                          ('status' in existing()) &&
                          existing().status == 'PENDING' &&
+                         ('confirmedBy' in incoming()) &&
+                         ('status' in incoming()) &&
+                         incoming().status in ['CONFIRMED', 'DISPUTED', 'REJECTED'] &&
                          existing().type in ['IN_NEW', 'IN_REGULAR', 'TRANSFER_IN', 'RETURN_OLD', 'RETURN_NEW', 'OUT_RETURN'] &&
                          incoming().userId == existing().userId &&
                          incoming().createdAt == existing().createdAt &&
@@ -549,7 +612,71 @@ service cloud.firestore {
                          isValidTimestamp(incoming().updatedAt) &&
                          canManageGudangStokAwal(userId);
 
+        allow update: if isValidId(movementId) &&
+                         existing().type in ['RETURN_NEW', 'RETURN_OLD', 'OUT_RETURN'] &&
+                         incoming().type in ['RETURN_NEW', 'RETURN_OLD', 'OUT_RETURN'] &&
+                         incoming().userId == existing().userId &&
+                         incoming().storeId == existing().storeId &&
+                         incoming().storeName == existing().storeName &&
+                         incoming().channel == existing().channel &&
+                         incoming().createdAt == existing().createdAt &&
+                         isValidTimestamp(incoming().updatedAt) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'dateKey', 'year', 'monthIndex', 'type', 'sku', 'size', 'stockBucket', 'productCategory',
+                           'qty', 'quantitySent', 'quantityReceived', 'unitPrice', 'subtotal',
+                           'note', 'referenceNo', 'updatedAt'
+                         ]) &&
+                         incoming().dateKey is string &&
+                         incoming().dateKey.size() == 10 &&
+                         incoming().dateKey.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+                         incoming().year is int && incoming().year >= 2024 && incoming().year <= 2030 &&
+                         incoming().monthIndex is int && incoming().monthIndex >= 1 && incoming().monthIndex <= 12 &&
+                         incoming().qty is int && incoming().qty >= 1 && incoming().qty <= 10000000 &&
+                         (!('sku' in incoming()) || (incoming().sku is string && incoming().sku.size() <= 80)) &&
+                         (!('size' in incoming()) || incoming().size in ['S', 'M', 'L', '2XL', '3XL', '4XL', '5XL', '']) &&
+                         (!('stockBucket' in incoming()) || incoming().stockBucket in ['REGULAR', 'NEW']) &&
+                         (!('productCategory' in incoming()) || incoming().productCategory in ['SP', 'H1', 'COUNTER', 'NEW_PRODUCT']) &&
+                         (!('quantitySent' in incoming()) || (incoming().quantitySent is int && incoming().quantitySent >= 0 && incoming().quantitySent <= 10000000)) &&
+                         (!('quantityReceived' in incoming()) || (incoming().quantityReceived is int && incoming().quantityReceived >= 0 && incoming().quantityReceived <= 10000000)) &&
+                         (!('unitPrice' in incoming()) || (incoming().unitPrice is int && incoming().unitPrice >= 0 && incoming().unitPrice <= 100000000000)) &&
+                         (!('subtotal' in incoming()) || (incoming().subtotal is int && incoming().subtotal >= 0 && incoming().subtotal <= 100000000000)) &&
+                         (!('note' in incoming()) || (incoming().note is string && incoming().note.size() <= 200)) &&
+                         (!('referenceNo' in incoming()) || (incoming().referenceNo is string && incoming().referenceNo.size() <= 60)) &&
+                         canEditSavedReturnMovement(userId);
+
         allow delete: if isOwner(userId) && isValidId(movementId);
+      }
+
+      match /discount_schemes/{schemeId} {
+        allow get: if isValidId(schemeId) && (isOwner(userId) || isAssignedSpg(userId));
+        allow list: if isOwner(userId) || isAssignedSpg(userId);
+
+        allow create: if isValidId(schemeId) &&
+                         (isOwner(userId) || isAssignedSpv(userId)) &&
+                         incoming().keys().hasAll(['userId', 'label', 'firstPct', 'secondPct', 'active', 'sortOrder', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'label', 'firstPct', 'secondPct', 'description',
+                           'active', 'sortOrder', 'isDefault', 'updatedByEmail',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidTimestamp(incoming().createdAt) &&
+                         isValidTimestamp(incoming().updatedAt) &&
+                         (!('updatedByEmail' in incoming()) || isOwner(userId) || incoming().updatedByEmail == authEmailLower()) &&
+                         isValidDiscountScheme(incoming(), userId);
+
+        allow update: if isValidId(schemeId) &&
+                         (isOwner(userId) || isAssignedSpv(userId)) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         isValidTimestamp(incoming().updatedAt) &&
+                         (!('updatedByEmail' in incoming()) || isOwner(userId) || incoming().updatedByEmail == authEmailLower()) &&
+                         isValidDiscountScheme(incoming(), userId) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'label', 'firstPct', 'secondPct', 'description',
+                           'active', 'sortOrder', 'isDefault', 'updatedByEmail', 'updatedAt'
+                         ]);
+
+        allow delete: if isValidId(schemeId) && (isOwner(userId) || isAssignedSpv(userId));
       }
     }
   }

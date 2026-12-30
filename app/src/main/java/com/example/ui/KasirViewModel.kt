@@ -7,6 +7,8 @@ import com.example.data.AccessRole
 import com.example.data.BulkStoreDraft
 import com.example.data.ChannelFilter
 import com.example.data.DailySaleEntry
+import com.example.data.DailySaleItemDraft
+import com.example.data.DiscountScheme
 import com.example.data.EntryStatus
 import com.example.data.FirestoreSyncState
 import com.example.data.FirestoreSyncStatus
@@ -19,21 +21,23 @@ import com.example.data.SalesChannel
 import com.example.data.StockBucket
 import com.example.data.StockMovement
 import com.example.data.StockMovementItemDraft
-import com.example.data.DailySaleItemDraft
-import com.example.data.formatRupiah
 import com.example.data.StoreOutlet
 import com.example.data.UiState
 import com.example.data.UserProfile
 import com.example.data.WorkspaceRole
 import com.example.data.WorkspaceSession
+import com.example.data.activeDiscountSchemes
 import com.example.data.computeStoreStockSnapshot
 import com.example.data.computeWarehouseStockSnapshot
+import com.example.data.defaultDiscountSchemes
 import com.example.data.formatNumber
+import com.example.data.formatRupiah
 import com.example.data.isWarehouseEntityId
 import com.example.data.isWarehouseMovement
 import com.example.data.monthFullName
 import com.example.data.parseDateKeyParts
 import com.example.data.parseLongInput
+import com.example.data.resolveDiscountSchemes
 import com.example.data.splitSjAndNote
 import com.example.data.todayDateKey
 import com.example.data.warehouseStockDelta
@@ -189,6 +193,39 @@ class KasirViewModel(
             initialValue = UiState.Loading
         )
 
+    val discountSchemesState: StateFlow<UiState<List<DiscountScheme>>> = activeSessionFlow
+        .flatMapLatest { session ->
+            if (session == null || session.role == WorkspaceRole.UNAUTHORIZED || session.workspaceOwnerUid.isBlank()) {
+                flowOf(UiState.Loading)
+            } else {
+                repository.observeDiscountSchemes(session.workspaceOwnerUid)
+                    .map<List<DiscountScheme>, UiState<List<DiscountScheme>>> { UiState.Success(it) }
+                    .catch { error -> emitFirestoreError("skema diskon", error) }
+            }
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+            initialValue = UiState.Loading
+        )
+
+    val allDiscountSchemes: StateFlow<List<DiscountScheme>> = combine(discountSchemesState, activeSessionFlow) { state, session ->
+        val remote = (state as? UiState.Success)?.data.orEmpty()
+        resolveDiscountSchemes(remote, session?.workspaceOwnerUid.orEmpty())
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+        initialValue = defaultDiscountSchemes()
+    )
+
+    val activeDiscountSchemesFlow: StateFlow<List<DiscountScheme>> = combine(allDiscountSchemes, activeSessionFlow) { all, session ->
+        activeDiscountSchemes(all, session?.workspaceOwnerUid.orEmpty())
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+        initialValue = defaultDiscountSchemes()
+    )
+
     init {
         refreshWorkspace()
     }
@@ -218,6 +255,10 @@ class KasirViewModel(
                             _previewSpgMode.value -> KasirTab.SPG_HOME
                             else -> KasirTab.DASHBOARD
                         }
+                    } else if (session.role == WorkspaceRole.SPV) {
+                        _previewSpgMode.value = false
+                        _previewGudangMode.value = false
+                        _selectedTab.value = KasirTab.DASHBOARD
                     } else if (session.role == WorkspaceRole.SPG) {
                         _previewSpgMode.value = false
                         _previewGudangMode.value = false
@@ -314,6 +355,14 @@ class KasirViewModel(
         val session = currentSession()
         if (session?.role == WorkspaceRole.GUDANG || _previewGudangMode.value) {
             _selectedTab.value = KasirTab.GUDANG_HOME
+            return
+        }
+        if (session?.role == WorkspaceRole.SPV) {
+            _selectedTab.value = if (tab == KasirTab.DASHBOARD || tab == KasirTab.SPG_HOME || tab == KasirTab.DAILY) {
+                tab
+            } else {
+                KasirTab.DASHBOARD
+            }
             return
         }
         val effectiveOwner = !isEffectiveSpg()
@@ -644,6 +693,9 @@ class KasirViewModel(
         }
         val createPendingForDestination = session?.role == WorkspaceRole.GUDANG ||
             (session?.role == WorkspaceRole.OWNER && !_previewSpgMode.value)
+        val omitCategoryMetadata = session?.role == WorkspaceRole.GUDANG ||
+            _previewGudangMode.value ||
+            items.all { !it.includeCategoryMetadata }
         _isSaving.value = true
         viewModelScope.launch {
             val result = repository.saveStockMovementsBatch(
@@ -655,7 +707,8 @@ class KasirViewModel(
                 counterpartStore = counterpartStore,
                 autoPairTransfer = effectiveAutoPair,
                 note = note,
-                createPendingForDestination = createPendingForDestination
+                createPendingForDestination = createPendingForDestination,
+                omitCategoryMetadata = omitCategoryMetadata
             )
             _isSaving.value = false
             result.onSuccess {
@@ -683,6 +736,94 @@ class KasirViewModel(
                 onComplete()
             }.onFailure { err ->
                 _message.value = err.localizedMessage ?: "Gagal menyimpan transaksi."
+            }
+        }
+    }
+
+    fun saveStockMovementsToMultipleStores(
+        originStore: StoreOutlet,
+        destinationStores: List<StoreOutlet>,
+        type: MovementType,
+        dateKey: String,
+        items: List<StockMovementItemDraft>,
+        autoPairTransfer: Boolean,
+        extraNote: String,
+        onComplete: () -> Unit = {}
+    ) {
+        val workspaceUid = requireWorkspaceUid() ?: return
+        val session = currentSession()
+        if (!requireStoreAllowed(originStore.id)) return
+        val uniqueDestinations = destinationStores
+            .filter { it.id.isNotBlank() && it.id != originStore.id }
+            .distinctBy { it.id }
+        if (uniqueDestinations.isEmpty()) {
+            _message.value = "Pilih minimal 1 cabang tujuan."
+            return
+        }
+        val validItems = items.filter { it.qty > 0L }
+        if (validItems.isEmpty()) {
+            _message.value = "Pastikan setiap baris barang memiliki qty minimal 1 pcs."
+            return
+        }
+        val perStoreQty = validItems.sumOf { it.qty }
+        val totalRequestedQty = perStoreQty * uniqueDestinations.size.toLong()
+        val movements = (stockMovementsState.value as? UiState.Success)?.data.orEmpty()
+        val reducesWarehouseStock = type == MovementType.TRANSFER_OUT && isWarehouseEntityId(originStore.id, originStore.name)
+        if (reducesWarehouseStock) {
+            val initialStock = (profileState.value as? UiState.Success)?.data?.gudangInitialStock ?: 0L
+            val available = computeWarehouseStockSnapshot(initialStock, movements).currentStock
+            if (totalRequestedQty > available) {
+                _message.value = "Stok gudang tidak mencukupi! Tersedia ${formatNumber(available.coerceAtLeast(0L))} pcs, dibutuhkan ${formatNumber(totalRequestedQty)} pcs (${formatNumber(perStoreQty)} pcs × ${uniqueDestinations.size} cabang)."
+                return
+            }
+        }
+        val isGudangDispatch = isWarehouseEntityId(originStore.id, originStore.name)
+        val sjNumbers = com.example.data.generateSequentialSjNumbers(
+            type = type,
+            dateKey = dateKey,
+            existingMovements = movements,
+            count = uniqueDestinations.size,
+            isGudangPengiriman = isGudangDispatch
+        )
+        val createPendingForDestination = session?.role == WorkspaceRole.GUDANG ||
+            (session?.role == WorkspaceRole.OWNER && !_previewSpgMode.value)
+        val canPairAll = uniqueDestinations.all { session?.canAccessStore(it.id) != false }
+        val effectiveAutoPair = if (session?.isStoreLocked == true && !canPairAll) false else autoPairTransfer
+        val omitCategoryMetadata = session?.role == WorkspaceRole.GUDANG ||
+            _previewGudangMode.value ||
+            validItems.all { !it.includeCategoryMetadata }
+
+        _isSaving.value = true
+        viewModelScope.launch {
+            val result = repository.saveStockMovementsToMultipleStores(
+                workspaceOwnerUid = workspaceUid,
+                originStore = originStore,
+                destinationStores = uniqueDestinations,
+                type = type,
+                dateKey = dateKey,
+                items = validItems,
+                sjNumbersPerStore = sjNumbers,
+                autoPairTransfer = effectiveAutoPair,
+                extraNote = extraNote,
+                createPendingForDestination = createPendingForDestination,
+                omitCategoryMetadata = omitCategoryMetadata
+            )
+            _isSaving.value = false
+            result.onSuccess { branchCount ->
+                val sjRange = if (sjNumbers.size == 1) {
+                    "[${sjNumbers.first()}]"
+                } else {
+                    "[${sjNumbers.first()} s.d. ${sjNumbers.last()}]"
+                }
+                val pendingSuffix = if (createPendingForDestination && effectiveAutoPair && isGudangDispatch) {
+                    " · Notifikasi konfirmasi dikirim ke seluruh SPG cabang."
+                } else {
+                    "."
+                }
+                _message.value = "$sjRange Mutasi serentak ke $branchCount cabang berhasil dicatat (${formatNumber(totalRequestedQty)} pcs total)$pendingSuffix"
+                onComplete()
+            }.onFailure { err ->
+                _message.value = err.localizedMessage ?: "Gagal mencatat mutasi serentak ke cabang."
             }
         }
     }
@@ -821,20 +962,62 @@ class KasirViewModel(
         qty: Long,
         unitPrice: Long,
         note: String,
+        stockBucket: StockBucket? = null,
+        productCategory: ProductCategory? = null,
+        onComplete: () -> Unit = {}
+    ) = updateStockMovementWithSku(
+        movementId = movementId,
+        dateKey = dateKey,
+        sku = null,
+        qty = qty,
+        unitPrice = unitPrice,
+        note = note,
+        stockBucket = stockBucket,
+        productCategory = productCategory,
+        onComplete = onComplete
+    )
+
+    fun updateStockMovementWithSku(
+        movementId: String,
+        dateKey: String,
+        sku: String?,
+        size: String? = null,
+        qty: Long,
+        unitPrice: Long,
+        note: String,
+        stockBucket: StockBucket? = null,
+        productCategory: ProductCategory? = null,
         onComplete: () -> Unit = {}
     ) {
-        val ownerUid = requireOwnerUid() ?: return
+        val workspaceUid = requireWorkspaceUid() ?: return
+        val session = currentSession()
+        val movements = (stockMovementsState.value as? UiState.Success)?.data.orEmpty()
+        val existing = movements.firstOrNull { it.id == movementId }
+
+        if (session?.role != WorkspaceRole.OWNER) {
+            if (session?.canEditSavedReturns != true) {
+                _message.value = "Hanya SPV, Gudang, atau Owner yang dapat mengedit data retur yang sudah tersimpan."
+                return
+            }
+            if (existing == null || !existing.resolvedType.isReturnType) {
+                _message.value = "Akun SPV/Gudang hanya diizinkan mengedit transaksi retur yang sudah tersimpan."
+                return
+            }
+            if (session.isStoreLocked && !session.canAccessStore(existing.storeId)) {
+                val allowedLabel = session.assignedStoreIds.joinToString(", ")
+                _message.value = "Akun ini hanya diizinkan mengakses toko: $allowedLabel."
+                return
+            }
+        }
         if (qty <= 0L) {
             _message.value = "Jumlah (qty) harus minimal 1 pcs."
             return
         }
-        val movements = (stockMovementsState.value as? UiState.Success)?.data.orEmpty()
-        val existing = movements.firstOrNull { it.id == movementId }
-        val existingReducesWarehouse = existing != null && (
-            (existing.resolvedType == MovementType.TRANSFER_OUT && isWarehouseMovement(existing)) ||
-                existing.resolvedType.isReturnType
-            )
-        if (existing != null && existingReducesWarehouse) {
+        val existingReducesWarehouse = existing != null &&
+            existing.resolvedStatus != MovementStatus.REJECTED &&
+            ((existing.resolvedType == MovementType.TRANSFER_OUT && isWarehouseMovement(existing)) ||
+                existing.resolvedType.isReturnType)
+        if (existing != null && existingReducesWarehouse && qty > existing.qty) {
             val initialStock = (profileState.value as? UiState.Success)?.data?.gudangInitialStock ?: 0L
             val currentAvailable = computeWarehouseStockSnapshot(initialStock, movements).currentStock
             val availableWithoutExisting = currentAvailable - warehouseStockDelta(existing)
@@ -846,21 +1029,149 @@ class KasirViewModel(
         _isSaving.value = true
         viewModelScope.launch {
             val result = repository.updateStockMovement(
-                workspaceOwnerUid = ownerUid,
+                workspaceOwnerUid = workspaceUid,
                 movementId = movementId,
                 dateKey = dateKey,
                 qty = qty,
                 unitPrice = unitPrice,
-                note = note
+                note = note,
+                stockBucket = stockBucket,
+                productCategory = productCategory,
+                sku = sku,
+                size = size
             )
             _isSaving.value = false
             result.fold(
                 onSuccess = {
-                    _message.value = "Transaksi diperbarui & stok gudang dihitung ulang."
+                    _message.value = if (existing?.resolvedType?.isReturnType == true) {
+                        "Data retur diperbarui & stok dihitung ulang."
+                    } else {
+                        "Transaksi diperbarui & stok gudang dihitung ulang."
+                    }
                     onComplete()
                 },
                 onFailure = { error ->
                     _message.value = error.localizedMessage ?: "Gagal memperbarui catatan stok."
+                }
+            )
+        }
+    }
+
+    fun saveDiscountScheme(
+        existingId: String?,
+        label: String,
+        firstPct: Int,
+        secondPct: Int,
+        description: String,
+        active: Boolean,
+        sortOrder: Int,
+        onComplete: () -> Unit = {}
+    ) {
+        val workspaceUid = requireWorkspaceUid() ?: return
+        if (currentSession()?.canConfigureDiscounts != true) {
+            _message.value = "Hanya Supervisor (SPV) atau Owner yang dapat mengatur skema diskon."
+            return
+        }
+        if (firstPct !in 0..100 || secondPct !in 0..100) {
+            _message.value = "Persentase diskon harus berada di antara 0% hingga 100%."
+            return
+        }
+        val effectiveLabel = label.trim().ifBlank { com.example.data.formatDiscountLabel(firstPct, secondPct) }
+        if (effectiveLabel.isBlank()) {
+            _message.value = "Nama/label skema diskon wajib diisi."
+            return
+        }
+        _isSaving.value = true
+        viewModelScope.launch {
+            val result = repository.saveDiscountScheme(
+                workspaceOwnerUid = workspaceUid,
+                existingId = existingId,
+                label = effectiveLabel,
+                firstPct = firstPct,
+                secondPct = secondPct,
+                description = description,
+                active = active,
+                sortOrder = sortOrder
+            )
+            _isSaving.value = false
+            result.fold(
+                onSuccess = {
+                    _message.value = "Skema diskon \"$effectiveLabel\" disimpan & langsung disinkronkan ke kasir."
+                    onComplete()
+                },
+                onFailure = { error ->
+                    _message.value = error.localizedMessage ?: "Gagal menyimpan skema diskon."
+                }
+            )
+        }
+    }
+
+    fun toggleDiscountSchemeActive(scheme: DiscountScheme, active: Boolean) {
+        val workspaceUid = requireWorkspaceUid() ?: return
+        if (currentSession()?.canConfigureDiscounts != true) {
+            _message.value = "Hanya Supervisor (SPV) atau Owner yang dapat mengatur skema diskon."
+            return
+        }
+        val currentActiveCount = allDiscountSchemes.value.count { it.active }
+        if (!active && scheme.active && currentActiveCount <= 1) {
+            _message.value = "Minimal harus ada 1 skema diskon aktif untuk transaksi SPG."
+            return
+        }
+        _isSaving.value = true
+        viewModelScope.launch {
+            val result = repository.toggleDiscountSchemeActive(workspaceUid, scheme, active)
+            _isSaving.value = false
+            result.fold(
+                onSuccess = {
+                    val stateLabel = if (active) "diaktifkan" else "dinonaktifkan"
+                    _message.value = "Skema \"${scheme.label}\" $stateLabel."
+                },
+                onFailure = { error ->
+                    _message.value = error.localizedMessage ?: "Gagal mengubah status skema diskon."
+                }
+            )
+        }
+    }
+
+    fun deleteDiscountScheme(scheme: DiscountScheme) {
+        val workspaceUid = requireWorkspaceUid() ?: return
+        if (currentSession()?.canConfigureDiscounts != true) {
+            _message.value = "Hanya Supervisor (SPV) atau Owner yang dapat menghapus skema diskon."
+            return
+        }
+        val remainingActive = allDiscountSchemes.value.count { it.id != scheme.id && it.active }
+        if (remainingActive <= 0) {
+            _message.value = "Minimal harus menyisakan 1 skema diskon aktif."
+            return
+        }
+        _isSaving.value = true
+        viewModelScope.launch {
+            val result = repository.deleteDiscountScheme(workspaceUid, scheme.id)
+            _isSaving.value = false
+            result.fold(
+                onSuccess = { _message.value = "Skema diskon \"${scheme.label}\" dihapus." },
+                onFailure = { error -> _message.value = error.localizedMessage ?: "Gagal menghapus skema diskon." }
+            )
+        }
+    }
+
+    fun resetDiscountSchemesToDefaults(onComplete: () -> Unit = {}) {
+        val workspaceUid = requireWorkspaceUid() ?: return
+        if (currentSession()?.canConfigureDiscounts != true) {
+            _message.value = "Hanya Supervisor (SPV) atau Owner yang dapat mereset skema diskon."
+            return
+        }
+        _isSaving.value = true
+        viewModelScope.launch {
+            val result = repository.resetDiscountSchemesToDefaults(workspaceUid)
+            _isSaving.value = false
+            result.fold(
+                onSuccess = {
+                    _message.value = "Skema diskon dikembalikan ke 7 aturan standar."
+                    onComplete()
+                },
+                onFailure = { error ->
+                    _message.value = error.localizedMessage ?: "Gagal mereset skema diskon."
                 }
             )
         }
@@ -1094,6 +1405,7 @@ class KasirViewModel(
         existingId: String?,
         dateKey: String,
         sku: String,
+        size: String = "",
         productCategory: ProductCategory,
         stockBucket: StockBucket,
         qty: Long,
@@ -1124,13 +1436,19 @@ class KasirViewModel(
                 productCategory = productCategory,
                 stockBucket = stockBucket,
                 qty = qty,
-                note = note
+                note = note,
+                size = size
             )
             _isSaving.value = false
             result.fold(
                 onSuccess = {
                     val cleanSku = sku.trim()
-                    val skuPart = if (cleanSku.isNotEmpty()) " ($cleanSku)" else ""
+                    val cleanSize = com.example.data.GarmentSize.normalize(size)
+                    val skuLabel = listOfNotNull(
+                        cleanSku.takeIf { it.isNotEmpty() },
+                        cleanSize.takeIf { it.isNotEmpty() }?.let { "Size $it" }
+                    ).joinToString(" · ")
+                    val skuPart = if (skuLabel.isNotEmpty()) " ($skuLabel)" else ""
                     _message.value = if (existingId.isNullOrBlank()) {
                         "Stok Awal Gudang$skuPart sebesar ${formatNumber(qty)} pcs tersimpan."
                     } else {

@@ -26,6 +26,7 @@ data class WarehouseDailyActivitySummary(
 data class WarehouseSkuStatusRow(
     val skuKey: String,
     val displaySku: String,
+    val sizeLabel: String = "",
     val categoryLabel: String,
     val bucketLabel: String,
     val stokAwal: Long = 0L,
@@ -84,8 +85,11 @@ fun computeWarehouseSkuStatusRows(
     val rowsMap = warehouseMovs
         .groupBy { mov ->
             val rawSku = mov.sku.trim()
+            val cleanSize = mov.resolvedSizeLabel
             if (rawSku.isNotEmpty()) {
-                "SKU:${rawSku.uppercase(Locale.US)}"
+                "SKU:${rawSku.uppercase(Locale.US)}|${cleanSize.uppercase(Locale.US)}"
+            } else if (cleanSize.isNotEmpty()) {
+                "SIZE:${cleanSize.uppercase(Locale.US)}:${mov.resolvedCategory.name}:${mov.resolvedBucket.name}"
             } else {
                 "CAT:${mov.resolvedCategory.name}:${mov.resolvedBucket.name}"
             }
@@ -93,15 +97,17 @@ fun computeWarehouseSkuStatusRows(
         .mapValues { (key, list) ->
             val sample = list.first()
             val cleanSku = sample.sku.trim()
+            val cleanSize = list.firstNotNullOfOrNull { it.resolvedSizeLabel.takeIf { s -> s.isNotEmpty() } }.orEmpty()
             val displaySku = if (cleanSku.isNotEmpty()) {
                 cleanSku
             } else {
-                "Umum · ${sample.resolvedCategory.label}"
+                "Stok Umum Gudang"
             }
             val latestDate = list.maxOfOrNull { it.dateKey }.orEmpty()
             WarehouseSkuStatusRow(
                 skuKey = key,
                 displaySku = displaySku,
+                sizeLabel = cleanSize,
                 categoryLabel = sample.resolvedCategory.label,
                 bucketLabel = sample.resolvedBucket.shortLabel,
                 stokAwal = list.filter { it.resolvedType == MovementType.STOK_AWAL }.sumOf { it.qty },
@@ -125,9 +131,9 @@ fun computeWarehouseSkuStatusRows(
         } else {
             WarehouseSkuStatusRow(
                 skuKey = counterKey,
-                displaySku = "Umum · ${ProductCategory.COUNTER.label} (Saldo Profil)",
-                categoryLabel = ProductCategory.COUNTER.label,
-                bucketLabel = StockBucket.REGULAR.shortLabel,
+                displaySku = "Saldo Awal Profil Gudang",
+                categoryLabel = "",
+                bucketLabel = "",
                 stokAwal = safeBaseInitial
             )
         }
@@ -158,7 +164,11 @@ fun computeWarehouseSkuStatusRows(
     }
 
     return rowsMap.values
-        .sortedWith(compareBy<WarehouseSkuStatusRow> { it.stokAkhir }.thenBy { it.displaySku.lowercase(Locale.US) })
+        .sortedWith(
+            compareBy<WarehouseSkuStatusRow> { it.stokAkhir }
+                .thenBy { it.displaySku.lowercase(Locale.US) }
+                .thenBy { row -> GarmentSize.fromRaw(row.sizeLabel)?.ordinal ?: Int.MAX_VALUE }
+        )
 }
 
 fun extractManualSjReference(rawNote: String): String {
@@ -191,7 +201,8 @@ fun buildSuratJalanShareText(
     destLabel: String,
     items: List<StockMovementItemDraft>,
     note: String = "",
-    extraHeaderLine: String = ""
+    extraHeaderLine: String = "",
+    hideCategory: Boolean = false
 ): String {
     val sb = StringBuilder()
     sb.appendLine("*$title*")
@@ -205,7 +216,13 @@ fun buildSuratJalanShareText(
         val pricePart = if (item.unitPrice > 0L) {
             " @ ${formatRupiah(item.unitPrice)} = ${formatRupiah(item.subtotal)}"
         } else ""
-        sb.appendLine("${idx + 1}. ${item.category.label} (${item.bucket.shortLabel}): ${formatNumber(item.qty)} pcs$pricePart")
+        val sizePart = item.cleanSize.takeIf { it.isNotBlank() }?.let { " [Size $it]" }.orEmpty()
+        val itemLabel = when {
+            item.cleanSku.isNotBlank() -> "${item.cleanSku}$sizePart"
+            hideCategory || !item.includeCategoryMetadata -> "Item #${idx + 1}$sizePart"
+            else -> "${item.category.label} (${item.bucket.shortLabel})$sizePart"
+        }
+        sb.appendLine("${idx + 1}. $itemLabel: ${formatNumber(item.qty)} pcs$pricePart")
     }
     sb.appendLine("------------------------")
     val totalQty = items.sumOf { it.qty }

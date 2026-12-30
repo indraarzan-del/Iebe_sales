@@ -23,7 +23,7 @@
         },
         "spgRoleMap": {
           "type": "object",
-          "description": "Pemetaan email Google (huruf kecil) ke peran akses: \"SPG\" (penjualan & stok) atau \"GUDANG\" (khusus kirim mutasi & terima retur; tanpa input penjualan harian)."
+          "description": "Pemetaan email Google (huruf kecil) ke peran akses: \"SPG\" (penjualan & stok), \"SPV\" (supervisor: dashboard admin, skema diskon, approval & edit retur), atau \"GUDANG\" (kirim mutasi, retur, & edit data retur; tanpa input penjualan harian)."
         },
         "gudangInitialStock": {
           "type": "integer",
@@ -50,7 +50,7 @@
         },
         "role": {
           "type": "string",
-          "enum": ["SPG", "GUDANG"],
+          "enum": ["SPG", "SPV", "GUDANG"],
           "description": "Peran akses akun undangan (default SPG jika kosong)."
         },
         "createdAt": { "type": "string", "format": "date-time" },
@@ -153,11 +153,12 @@
         "monthIndex": { "type": "integer" },
         "type": {
           "type": "string",
-          "enum": ["STOK_AWAL", "IN_NEW", "IN_REGULAR", "TRANSFER_IN", "TRANSFER_OUT", "RETURN_NEW", "RETURN_OLD"]
+          "enum": ["STOK_AWAL", "IN_NEW", "IN_REGULAR", "TRANSFER_IN", "TRANSFER_OUT", "RETURN_NEW", "RETURN_OLD", "OUT_RETURN"]
         },
-        "sku": { "type": "string", "description": "Kode SKU atau nama produk untuk stok awal gudang (opsional)." },
+        "sku": { "type": "string", "description": "Kode SKU atau nama artikel pada pengiriman, penerimaan supplier, retur, maupun stok awal gudang." },
         "stockBucket": { "type": "string", "enum": ["REGULAR", "NEW"], "description": "Kelompok stok (REGULAR = reguler/lama, NEW = barang baru)." },
         "productCategory": { "type": "string", "enum": ["SP", "H1", "COUNTER", "NEW_PRODUCT"], "description": "Kategori produk." },
+        "size": { "type": "string", "enum": ["S", "M", "L", "2XL", "3XL", "4XL", "5XL"], "description": "Varian ukuran pakaian (S, M, L, 2XL, 3XL, 4XL, 5XL)." },
         "unitPrice": { "type": "integer", "description": "Harga satuan dalam Rupiah (opsional)." },
         "subtotal": { "type": "integer", "description": "Subtotal nilai barang dalam Rupiah (opsional)." },
         "qty": { "type": "integer" },
@@ -188,6 +189,25 @@
         "userId", "storeId", "storeName", "channel", "dateKey",
         "year", "monthIndex", "type", "qty", "createdAt", "updatedAt"
       ]
+    },
+    "DiscountScheme": {
+      "title": "DiscountScheme",
+      "description": "Konfigurasi skema promo diskon bertingkat (misal 20%, 50+20%) yang dikelola oleh Owner/SPV.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "UID pemilik workspace (Owner)." },
+        "label": { "type": "string", "description": "Label tampilan diskon (misal Normal, 20%, 50+20%)." },
+        "firstPct": { "type": "integer", "description": "Persentase diskon tahap 1 (0..100)." },
+        "secondPct": { "type": "integer", "description": "Persentase diskon bertingkat tahap 2 (0..100, 0 jika tunggal)." },
+        "description": { "type": "string", "description": "Keterangan penggunaan skema diskon (opsional)." },
+        "active": { "type": "boolean", "description": "Menentukan apakah skema tampil di formulir kasir SPG." },
+        "sortOrder": { "type": "integer", "description": "Urutan tampil di antarmuka (0..10000)." },
+        "isDefault": { "type": "boolean", "description": "Penanda skema bawaan sistem." },
+        "updatedByEmail": { "type": "string", "description": "Email pengubah terakhir (Owner atau SPV)." },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "label", "firstPct", "secondPct", "active", "sortOrder", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -211,9 +231,13 @@
       "schema": { "$ref": "StockMovement" },
       "description": "Riwayat penerimaan gudang, mutasi antar toko, dan retur ke HO per toko."
     },
+    "/users/{userId}/discount_schemes/{schemeId}": {
+      "schema": { "$ref": "DiscountScheme" },
+      "description": "Skema promo diskon aktif/nonaktif yang dikonfigurasi Owner atau Supervisor (SPV)."
+    },
     "/spg_invites/{inviteId}": {
       "schema": { "$ref": "SpgInvite" },
-      "description": "Undangan akses SPG untuk menemukan workspace Owner secara aman."
+      "description": "Undangan akses SPG/SPV/Gudang untuk menemukan workspace Owner secara aman."
     }
   }
 }

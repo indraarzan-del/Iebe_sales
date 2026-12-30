@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -35,6 +36,7 @@ import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.LightMode
+import androidx.compose.material.icons.rounded.LocalOffer
 import androidx.compose.material.icons.rounded.LocalShipping
 import androidx.compose.material.icons.rounded.ReportProblem
 import androidx.compose.material.icons.rounded.Settings
@@ -81,9 +83,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.ChannelFilter
 import com.example.data.DailySaleEntry
+import com.example.data.DiscountScheme
 import com.example.data.FirestoreSyncState
 import com.example.data.MovementStatus
 import com.example.data.MovementType
+import com.example.data.ProductCategory
 import com.example.data.SPG_LOCKED_YEAR
 import com.example.data.SalesChannel
 import com.example.data.StockBucket
@@ -105,13 +109,19 @@ import com.example.data.formatNumber
 import com.example.data.resolveCurrentStockMonth
 import com.example.data.formatRupiah
 import com.example.data.monthShortName
+import com.example.data.computeStoreStockSnapshot
 import com.example.data.storeImportTemplateFileName
 import com.example.data.todayDateKey
+import com.example.ui.components.DiscountConfigSheet
 import com.example.ui.components.EmptyIllustrationCard
 import com.example.ui.components.FirestoreErrorBanner
 import com.example.ui.components.FirestoreSyncStatusBadge
 import com.example.ui.components.GrowthPill
+import com.example.ui.components.BranchCardItem
+import com.example.ui.components.IndukCardHeader
 import com.example.ui.components.IndukChannelBranchesSection
+import com.example.ui.components.IndukEmptyCard
+import com.example.ui.components.IndukSummaryStrip
 import com.example.ui.components.PendingConfirmationSheet
 import com.example.ui.components.PendingReturnApprovalBanner
 import com.example.ui.components.ProductCategoryBreakdownCard
@@ -124,6 +134,7 @@ import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.ThemeMode
 import androidx.compose.runtime.mutableStateOf
 
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 fun DashboardScreen(
     profileState: UiState<UserProfile?>,
@@ -196,6 +207,7 @@ fun DashboardScreen(
         onDone: () -> Unit
     ) -> Unit = { _, _, _, _ -> },
     onDeleteStockMovement: (String) -> Unit,
+    onEditStockMovement: ((movementId: String, dateKey: String, qty: Long, unitPrice: Long, note: String, stockBucket: StockBucket?, productCategory: ProductCategory?, onDone: () -> Unit) -> Unit)? = null,
     onOpenSheet: () -> Unit,
     onOpenSettings: () -> Unit,
     onRefreshData: () -> Unit = {},
@@ -203,6 +215,14 @@ fun DashboardScreen(
     onToggleTheme: () -> Unit = {},
     isOwner: Boolean = true,
     isRealOwner: Boolean = true,
+    canApproveReturns: Boolean = isOwner,
+    canEditSavedReturns: Boolean = isOwner,
+    canConfigureDiscounts: Boolean = isOwner,
+    discountSchemes: List<DiscountScheme> = emptyList(),
+    onSaveDiscountScheme: (existingId: String?, label: String, firstPct: Int, secondPct: Int, description: String, active: Boolean, sortOrder: Int, onDone: () -> Unit) -> Unit = { _, _, _, _, _, _, _, _ -> },
+    onToggleDiscountScheme: (DiscountScheme, Boolean) -> Unit = { _, _ -> },
+    onDeleteDiscountScheme: (DiscountScheme) -> Unit = {},
+    onResetDiscountSchemes: (onDone: () -> Unit) -> Unit = { _ -> },
     previewSpgMode: Boolean = false,
     onExitPreviewSpg: () -> Unit = {}
 ) {
@@ -253,7 +273,20 @@ fun DashboardScreen(
     }
     var movementSheetRequest by remember { mutableStateOf<Pair<String, MovementType>?>(null) }
     var showPendingConfirmationSheet by remember { mutableStateOf(false) }
+    var showDiscountConfigSheet by remember { mutableStateOf(false) }
     var pendingFilterStore by remember { mutableStateOf<StoreOutlet?>(null) }
+    var ramayanaExpanded by remember { mutableStateOf(true) }
+    var matahariExpanded by remember { mutableStateOf(false) }
+
+    val activeStockMonth = remember(allEntries, allMovements) {
+        resolveCurrentStockMonth(allEntries, allMovements, SPG_LOCKED_YEAR)
+    }
+    val stockEntries = remember(allEntries, activeStockMonth) {
+        filterEntriesForStockPeriod(allEntries, SPG_LOCKED_YEAR, activeStockMonth)
+    }
+    val stockMovements = remember(allMovements, activeStockMonth) {
+        filterMovementsForStockPeriod(allMovements, SPG_LOCKED_YEAR, activeStockMonth)
+    }
 
     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         LazyColumn(
@@ -289,7 +322,7 @@ fun DashboardScreen(
                                     color = MaterialTheme.colorScheme.secondaryContainer
                                 ) {
                                     Text(
-                                        text = "Mode SPG",
+                                        text = if (canConfigureDiscounts || canApproveReturns) "Mode SPV" else "Mode SPG",
                                         style = MaterialTheme.typography.labelSmall,
                                         fontWeight = FontWeight.Bold,
                                         color = MaterialTheme.colorScheme.onSecondaryContainer,
@@ -301,8 +334,11 @@ fun DashboardScreen(
                             }
                         }
                         Text(
-                            text = if (isOwner) syncState.detail
-                            else "Akses SPG · Input jual, terima barang & mutasi",
+                            text = when {
+                                isOwner -> syncState.detail
+                                canConfigureDiscounts || canApproveReturns -> "Supervisor · Kelola diskon, persetujuan & edit retur"
+                                else -> "Akses SPG · Input jual, terima barang & mutasi"
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
@@ -731,7 +767,7 @@ fun DashboardScreen(
                             PendingReturnApprovalBanner(
                                 pendingReturns = pendingReturns,
                                 isSaving = isSaving,
-                                canApprove = isOwner,
+                                canApprove = canApproveReturns,
                                 onApproveOrRejectReturn = onApproveOrRejectReturn
                             )
                         }
@@ -1013,37 +1049,249 @@ fun DashboardScreen(
                         }
                     }
 
+                    // Admin & Supervisor (SPV) Menu: Konfigurasi Skema Diskon
+                    if (canConfigureDiscounts) {
+                        item(key = "admin_discount_scheme_menu_card") {
+                            val activeSchemeLabels = discountSchemes
+                                .filter { it.active }
+                                .sortedBy { it.sortOrder }
+                                .map { it.label }
+                            Surface(
+                                shape = RoundedCornerShape(18.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.45f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("dashboard_discount_config_card")
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(14.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    Surface(
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = MaterialTheme.colorScheme.secondaryContainer
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.LocalOffer,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                            modifier = Modifier.padding(10.dp).size(22.dp)
+                                        )
+                                    }
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                                    ) {
+                                        Text(
+                                            text = "Konfigurasi Skema Diskon",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Text(
+                                            text = if (activeSchemeLabels.isNotEmpty()) {
+                                                "${activeSchemeLabels.size} aktif: ${activeSchemeLabels.take(5).joinToString(" · ")}${if (activeSchemeLabels.size > 5) " ..." else ""}"
+                                            } else {
+                                                "Atur aturan diskon tunggal & bertingkat untuk kasir SPG"
+                                            },
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    Button(
+                                        onClick = { showDiscountConfigSheet = true },
+                                        shape = RoundedCornerShape(12.dp),
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = MaterialTheme.colorScheme.secondary,
+                                            contentColor = MaterialTheme.colorScheme.onSecondary
+                                        ),
+                                        modifier = Modifier
+                                            .height(48.dp)
+                                            .testTag("dashboard_open_discount_config_button")
+                                    ) {
+                                        Text("Atur Diskon", fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     // Induk Dashboard -> Expandable Branch Stores (RAMAYANA dkk & MATAHARI)
-                    item {
-                        val activeStockMonth = remember(allEntries, allMovements) {
-                            resolveCurrentStockMonth(allEntries, allMovements, SPG_LOCKED_YEAR)
+                    if (!isOwner) {
+                        item(key = "induk_channel_branches_section_spg") {
+                            IndukChannelBranchesSection(
+                                channelFilter = channelFilter,
+                                selectedYear = selectedYear,
+                                stores = allStores,
+                                entries = allEntries,
+                                movements = allMovements,
+                                ramayanaYearRev = ramayanaTotals.revForYear(selectedYear),
+                                matahariYearRev = matahariTotals.revForYear(selectedYear),
+                                onSelectChannelFilter = onSelectChannelFilter,
+                                onOpenDailyForStore = onOpenDailyForStore,
+                                onOpenMovementForStore = { store, type -> movementSheetRequest = store.id to type },
+                                onManageBranches = { channel ->
+                                    manageBranchesStartBulk = false
+                                    manageBranchesChannel = channel
+                                },
+                                onOpenPendingForStore = { store ->
+                                    pendingFilterStore = store
+                                    showPendingConfirmationSheet = true
+                                },
+                                isOwner = false
+                            )
                         }
-                        val stockEntries = remember(allEntries, activeStockMonth) {
-                            filterEntriesForStockPeriod(allEntries, SPG_LOCKED_YEAR, activeStockMonth)
+                    } else {
+                        item(key = "induk_section_title") {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Induk Dashboard & Cabang",
+                                        style = MaterialTheme.typography.titleMedium
+                                    )
+                                    Text(
+                                        text = "Pemantauan stok & performa cabang RAMAYANA dkk / MATAHARI",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
                         }
-                        val stockMovements = remember(allMovements, activeStockMonth) {
-                            filterMovementsForStockPeriod(allMovements, SPG_LOCKED_YEAR, activeStockMonth)
+
+                        val activeStores = allStores.filter { it.active }
+                        val ramayanaBranches = activeStores
+                            .filter { it.resolvedChannel == SalesChannel.RAMAYANA }
+                            .sortedBy { it.name.lowercase() }
+                        val matahariBranches = activeStores
+                            .filter { it.resolvedChannel == SalesChannel.MATAHARI }
+                            .sortedBy { it.name.lowercase() }
+
+                        // RAMAYANA Induk Sticky Header (Tetap terlihat di atas saat scroll ke bawah)
+                        if (channelFilter == ChannelFilter.ALL || channelFilter == ChannelFilter.RAMAYANA) {
+                            val ramayanaSnapshots = ramayanaBranches.map { computeStoreStockSnapshot(it, stockEntries, stockMovements) }
+                            val ramayanaExp = channelFilter == ChannelFilter.RAMAYANA || (channelFilter == ChannelFilter.ALL && ramayanaExpanded)
+                            stickyHeader(key = "induk_sticky_header_RAMAYANA") {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.background,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Box(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                                        IndukCardHeader(
+                                            channel = SalesChannel.RAMAYANA,
+                                            year = selectedYear,
+                                            yearRevenue = ramayanaTotals.revForYear(selectedYear),
+                                            branches = ramayanaBranches,
+                                            snapshots = ramayanaSnapshots,
+                                            expanded = ramayanaExp,
+                                            onToggleExpand = {
+                                                if (channelFilter == ChannelFilter.RAMAYANA) {
+                                                    onSelectChannelFilter(ChannelFilter.ALL)
+                                                } else {
+                                                    ramayanaExpanded = !ramayanaExpanded
+                                                }
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                            if (ramayanaExp) {
+                                item(key = "induk_summary_RAMAYANA") {
+                                    IndukSummaryStrip(
+                                        channel = SalesChannel.RAMAYANA,
+                                        snapshots = ramayanaSnapshots,
+                                        targetRevenue = ramayanaBranches.sumOf { it.targetRevenue },
+                                        isOwner = isOwner
+                                    )
+                                }
+                                if (ramayanaBranches.isEmpty()) {
+                                    item(key = "induk_empty_RAMAYANA") {
+                                        IndukEmptyCard(channel = SalesChannel.RAMAYANA)
+                                    }
+                                } else {
+                                    items(ramayanaSnapshots, key = { "branch_RAMAYANA_${it.store.id}" }) { snap ->
+                                        BranchCardItem(
+                                            snap = snap,
+                                            isRamayana = true,
+                                            isOwner = isOwner,
+                                            onOpenDailyForStore = onOpenDailyForStore,
+                                            onOpenMovementForStore = { store, type -> movementSheetRequest = store.id to type },
+                                            onOpenPendingForStore = { store ->
+                                                pendingFilterStore = store
+                                                showPendingConfirmationSheet = true
+                                            }
+                                        )
+                                    }
+                                }
+                            }
                         }
-                        IndukChannelBranchesSection(
-                            channelFilter = channelFilter,
-                            selectedYear = selectedYear,
-                            stores = allStores,
-                            entries = stockEntries,
-                            movements = stockMovements,
-                            ramayanaYearRev = ramayanaTotals.revForYear(selectedYear),
-                            matahariYearRev = matahariTotals.revForYear(selectedYear),
-                            onSelectChannelFilter = onSelectChannelFilter,
-                            onOpenDailyForStore = onOpenDailyForStore,
-                            onOpenMovementForStore = { store, type ->
-                                movementSheetRequest = store.id to type
-                            },
-                            onManageBranches = { ch -> manageBranchesChannel = ch },
-                            onOpenPendingForStore = { store ->
-                                pendingFilterStore = store
-                                showPendingConfirmationSheet = true
-                            },
-                            isOwner = isOwner
-                        )
+
+                        // MATAHARI Induk Sticky Header (Tetap terlihat di atas saat scroll ke bawah)
+                        if (channelFilter == ChannelFilter.ALL || channelFilter == ChannelFilter.MATAHARI) {
+                            val matahariSnapshots = matahariBranches.map { computeStoreStockSnapshot(it, stockEntries, stockMovements) }
+                            val matahariExp = channelFilter == ChannelFilter.MATAHARI || (channelFilter == ChannelFilter.ALL && matahariExpanded)
+                            stickyHeader(key = "induk_sticky_header_MATAHARI") {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.background,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Box(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                                        IndukCardHeader(
+                                            channel = SalesChannel.MATAHARI,
+                                            year = selectedYear,
+                                            yearRevenue = matahariTotals.revForYear(selectedYear),
+                                            branches = matahariBranches,
+                                            snapshots = matahariSnapshots,
+                                            expanded = matahariExp,
+                                            onToggleExpand = {
+                                                if (channelFilter == ChannelFilter.MATAHARI) {
+                                                    onSelectChannelFilter(ChannelFilter.ALL)
+                                                } else {
+                                                    matahariExpanded = !matahariExpanded
+                                                }
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                            if (matahariExp) {
+                                item(key = "induk_summary_MATAHARI") {
+                                    IndukSummaryStrip(
+                                        channel = SalesChannel.MATAHARI,
+                                        snapshots = matahariSnapshots,
+                                        targetRevenue = matahariBranches.sumOf { it.targetRevenue },
+                                        isOwner = isOwner
+                                    )
+                                }
+                                if (matahariBranches.isEmpty()) {
+                                    item(key = "induk_empty_MATAHARI") {
+                                        IndukEmptyCard(channel = SalesChannel.MATAHARI)
+                                    }
+                                } else {
+                                    items(matahariSnapshots, key = { "branch_MATAHARI_${it.store.id}" }) { snap ->
+                                        BranchCardItem(
+                                            snap = snap,
+                                            isRamayana = false,
+                                            isOwner = isOwner,
+                                            onOpenDailyForStore = onOpenDailyForStore,
+                                            onOpenMovementForStore = { store, type -> movementSheetRequest = store.id to type },
+                                            onOpenPendingForStore = { store ->
+                                                pendingFilterStore = store
+                                                showPendingConfirmationSheet = true
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
 
                     // Desember 2026 Channel & Progress Card
@@ -1311,22 +1559,22 @@ fun DashboardScreen(
         )
     }
 
-    if (!isOwner) {
-        movementSheetRequest?.let { (initialStoreId, initialType) ->
-            StockMovementSheet(
-                stores = allStores,
-                movements = allMovements,
-                entries = allEntries,
-                initialStoreId = initialStoreId,
-                initialType = initialType,
-                isSaving = isSaving,
-                onDismiss = { movementSheetRequest = null },
-                onSaveMovement = onSaveStockMovement,
-                onSaveStockMovementsBatch = onSaveStockMovementsBatch,
-                onDeleteMovement = onDeleteStockMovement,
-                isOwner = false
-            )
-        }
+    movementSheetRequest?.let { (initialStoreId, initialType) ->
+        StockMovementSheet(
+            stores = allStores,
+            movements = allMovements,
+            entries = allEntries,
+            initialStoreId = initialStoreId,
+            initialType = initialType,
+            isSaving = isSaving,
+            onDismiss = { movementSheetRequest = null },
+            onSaveMovement = onSaveStockMovement,
+            onSaveStockMovementsBatch = onSaveStockMovementsBatch,
+            onDeleteMovement = onDeleteStockMovement,
+            onEditMovement = if (isOwner || canEditSavedReturns) onEditStockMovement else null,
+            isOwner = isOwner,
+            canEditSavedReturns = isOwner || canEditSavedReturns
+        )
     }
 
     if (showPendingConfirmationSheet) {
@@ -1339,6 +1587,18 @@ fun DashboardScreen(
             onClearStoreFilter = { pendingFilterStore = null },
             onConfirmShipment = onConfirmShipment,
             onDismiss = { showPendingConfirmationSheet = false }
+        )
+    }
+
+    if (showDiscountConfigSheet && canConfigureDiscounts) {
+        DiscountConfigSheet(
+            schemes = discountSchemes,
+            isSaving = isSaving,
+            onDismiss = { showDiscountConfigSheet = false },
+            onSaveScheme = onSaveDiscountScheme,
+            onToggleActive = onToggleDiscountScheme,
+            onDeleteScheme = onDeleteDiscountScheme,
+            onResetDefaults = onResetDiscountSchemes
         )
     }
 }

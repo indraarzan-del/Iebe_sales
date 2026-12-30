@@ -1717,4 +1717,474 @@ test("OUT_RETURN workflow: store-locked SPG can submit OUT_RETURN to HO with PEN
   );
 });
 
+test("Saved return edit authorization: SPV & GUDANG can edit saved return movements, regular SPG & non-returns denied", async () => {
+  const OWNER_UID = "owner_ret_edit";
+  const OWNER_EMAIL = "indraarzan@gmail.com";
+  const SPV_UID = "spv_ret_edit";
+  const SPV_EMAIL = "spv.ret@gmail.com";
+  const GUDANG_UID = "gudang_ret_edit";
+  const GUDANG_EMAIL = "gudang.ret@gmail.com";
+  const SPG_UID = "spg_ret_edit";
+  const SPG_EMAIL = "spg.ret@gmail.com";
+
+  const ownerDb = testEnv
+    .authenticatedContext(OWNER_UID, { email: OWNER_EMAIL, email_verified: true })
+    .firestore();
+  const spvDb = testEnv
+    .authenticatedContext(SPV_UID, { email: SPV_EMAIL, email_verified: true })
+    .firestore();
+  const gudangDb = testEnv
+    .authenticatedContext(GUDANG_UID, { email: GUDANG_EMAIL, email_verified: true })
+    .firestore();
+  const spgDb = testEnv
+    .authenticatedContext(SPG_UID, { email: SPG_EMAIL, email_verified: true })
+    .firestore();
+
+  const now = pastDate(5000);
+
+  await assertSucceeds(
+    ownerDb.collection("users").doc(OWNER_UID).set({
+      userId: OWNER_UID,
+      storeName: "IE-BE Sales",
+      ownerEmail: OWNER_EMAIL,
+      spgEmails: [SPV_EMAIL, GUDANG_EMAIL, SPG_EMAIL],
+      spgStoreMap: {
+        [SPV_EMAIL]: ["R100"],
+        [GUDANG_EMAIL]: ["R100"],
+        [SPG_EMAIL]: ["R100"],
+      },
+      spgRoleMap: {
+        [SPV_EMAIL]: "SPV",
+        [GUDANG_EMAIL]: "GUDANG",
+        [SPG_EMAIL]: "SPG",
+      },
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Valid SPV invite succeeds
+  await assertSucceeds(
+    ownerDb.collection("spg_invites").doc("inv_spv_edit").set({
+      ownerUid: OWNER_UID,
+      ownerEmail: OWNER_EMAIL,
+      spgEmail: SPV_EMAIL,
+      assignedStoreId: "R100",
+      assignedStoreIds: ["R100"],
+      role: "SPV",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Seed saved return movements (R100 & locked R101) and a non-return IN_NEW movement
+  const makeMove = (id, overrides = {}) => ({
+    userId: OWNER_UID,
+    storeId: "R100",
+    storeName: "R100",
+    channel: "RAMAYANA",
+    dateKey: "2026-12-27",
+    year: 2026,
+    monthIndex: 12,
+    type: "OUT_RETURN",
+    stockBucket: "REGULAR",
+    productCategory: "SP",
+    qty: 5,
+    unitPrice: 150000,
+    subtotal: 750000,
+    note: "SJ-RT-2612-001 · Kemasan rusak",
+    status: "PENDING",
+    quantitySent: 5,
+    quantityReceived: 0,
+    referenceNo: "SJ-RT-2612-001",
+    submittedByEmail: SPG_EMAIL,
+    createdAt: now,
+    updatedAt: now,
+    ...overrides,
+  });
+
+  await assertSucceeds(
+    ownerDb.collection("users").doc(OWNER_UID).collection("stock_movements").doc("ret_r100")
+      .set(makeMove("ret_r100"))
+  );
+  await assertSucceeds(
+    ownerDb.collection("users").doc(OWNER_UID).collection("stock_movements").doc("ret_old_r100")
+      .set(makeMove("ret_old_r100", { type: "RETURN_OLD", status: "CONFIRMED", quantityReceived: 5 }))
+  );
+  await assertSucceeds(
+    ownerDb.collection("users").doc(OWNER_UID).collection("stock_movements").doc("ret_r101")
+      .set(makeMove("ret_r101", { storeId: "R101", storeName: "R101" }))
+  );
+  await assertSucceeds(
+    ownerDb.collection("users").doc(OWNER_UID).collection("stock_movements").doc("in_r100")
+      .set(makeMove("in_r100", { type: "IN_NEW", stockBucket: "NEW", status: "CONFIRMED", quantityReceived: 5 }))
+  );
+
+  // SPV CAN edit saved OUT_RETURN & RETURN_OLD in allowed store R100 (including SKU without category/bucket)
+  await assertSucceeds(
+    spvDb.collection("users").doc(OWNER_UID).collection("stock_movements").doc("ret_r100").update({
+      sku: "KEMEJA-POLO-01",
+      qty: 8,
+      quantitySent: 8,
+      quantityReceived: 0,
+      unitPrice: 160000,
+      subtotal: 1280000,
+      note: "SJ-RT-2612-001 · Revisi qty SPV",
+      referenceNo: "SJ-RT-2612-001",
+      updatedAt: pastDate(500),
+    })
+  );
+  await assertSucceeds(
+    spvDb.collection("users").doc(OWNER_UID).collection("stock_movements").doc("ret_old_r100").update({
+      type: "RETURN_NEW",
+      stockBucket: "NEW",
+      productCategory: "NEW_PRODUCT",
+      qty: 7,
+      quantitySent: 7,
+      quantityReceived: 7,
+      subtotal: 1050000,
+      updatedAt: pastDate(500),
+    })
+  );
+
+  // GUDANG CAN create & edit SKU-based OUT_RETURN and IN_REGULAR / TRANSFER_OUT without productCategory or stockBucket
+  await assertSucceeds(
+    gudangDb.collection("users").doc(OWNER_UID).collection("stock_movements").doc("ret_r100").update({
+      sku: "KEMEJA-POLO-01-REV",
+      qty: 6,
+      quantitySent: 6,
+      quantityReceived: 0,
+      subtotal: 960000,
+      note: "SJ-RT-2612-001 · Dicek fisik Gudang HO",
+      updatedAt: pastDate(400),
+    })
+  );
+  await assertSucceeds(
+    gudangDb.collection("users").doc(OWNER_UID).collection("stock_movements").doc("gdg_multi_sku_sup").set({
+      userId: OWNER_UID,
+      storeId: "R100",
+      storeName: "R100",
+      channel: "RAMAYANA",
+      dateKey: "2026-12-28",
+      year: 2026,
+      monthIndex: 12,
+      type: "IN_REGULAR",
+      sku: "CELANA-CHINO-M",
+      qty: 20,
+      unitPrice: 125000,
+      subtotal: 2500000,
+      counterpartStoreId: "SUPPLIER",
+      counterpartStoreName: "Pabrik Bandung",
+      referenceNo: "SJ-SUP-2612-010",
+      note: "SJ-SUP-2612-010 · Multi SKU",
+      submittedByEmail: GUDANG_EMAIL,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Regular SPG DENIED editing any saved return movement
+  await assertFails(
+    spgDb.collection("users").doc(OWNER_UID).collection("stock_movements").doc("ret_r100").update({
+      qty: 9,
+      quantitySent: 9,
+      updatedAt: pastDate(300),
+    })
+  );
+  await assertFails(
+    spgDb.collection("users").doc(OWNER_UID).collection("stock_movements").doc("ret_old_r100").update({
+      qty: 9,
+      updatedAt: pastDate(300),
+    })
+  );
+
+  // SPV & GUDANG DENIED editing unauthorized store R101, non-return IN_NEW, or tampering status/storeId
+  await assertFails(
+    spvDb.collection("users").doc(OWNER_UID).collection("stock_movements").doc("ret_r101").update({
+      qty: 4,
+      updatedAt: pastDate(300),
+    })
+  );
+  await assertFails(
+    gudangDb.collection("users").doc(OWNER_UID).collection("stock_movements").doc("in_r100").update({
+      qty: 99,
+      updatedAt: pastDate(300),
+    })
+  );
+  await assertFails(
+    spvDb.collection("users").doc(OWNER_UID).collection("stock_movements").doc("ret_r100").update({
+      type: "IN_NEW",
+      updatedAt: pastDate(300),
+    })
+  );
+  await assertFails(
+    gudangDb.collection("users").doc(OWNER_UID).collection("stock_movements").doc("ret_r100").update({
+      status: "CONFIRMED",
+      updatedAt: pastDate(300),
+    })
+  );
+});
+
+test("Discount schemes configuration: Owner & SPV CRUD allowed, SPG & GUDANG read-only, bounds & spoofing enforced", async () => {
+  const OWNER_UID = "owner_disc_cfg";
+  const OWNER_EMAIL = "indraarzan@gmail.com";
+  const SPV_UID = "spv_disc_cfg";
+  const SPV_EMAIL = "spv.disc@gmail.com";
+  const SPG_UID = "spg_disc_cfg";
+  const SPG_EMAIL = "spg.disc@gmail.com";
+  const GUDANG_UID = "gudang_disc_cfg";
+  const GUDANG_EMAIL = "gudang.disc@gmail.com";
+
+  const ownerDb = testEnv
+    .authenticatedContext(OWNER_UID, { email: OWNER_EMAIL, email_verified: true })
+    .firestore();
+  const spvDb = testEnv
+    .authenticatedContext(SPV_UID, { email: SPV_EMAIL, email_verified: true })
+    .firestore();
+  const spgDb = testEnv
+    .authenticatedContext(SPG_UID, { email: SPG_EMAIL, email_verified: true })
+    .firestore();
+  const gudangDb = testEnv
+    .authenticatedContext(GUDANG_UID, { email: GUDANG_EMAIL, email_verified: true })
+    .firestore();
+
+  const now = pastDate(5000);
+
+  await assertSucceeds(
+    ownerDb.collection("users").doc(OWNER_UID).set({
+      userId: OWNER_UID,
+      storeName: "IE-BE Sales",
+      ownerEmail: OWNER_EMAIL,
+      spgEmails: [SPV_EMAIL, SPG_EMAIL, GUDANG_EMAIL],
+      spgRoleMap: {
+        [SPV_EMAIL]: "SPV",
+        [SPG_EMAIL]: "SPG",
+        [GUDANG_EMAIL]: "GUDANG",
+      },
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  const makeScheme = (email, overrides = {}) => ({
+    userId: OWNER_UID,
+    label: "30+10%",
+    firstPct: 30,
+    secondPct: 10,
+    description: "Promo akhir pekan Ramayana",
+    active: true,
+    sortOrder: 8,
+    isDefault: false,
+    updatedByEmail: email,
+    createdAt: now,
+    updatedAt: now,
+    ...overrides,
+  });
+
+  // Owner & SPV CAN create, update, read, and delete discount schemes
+  await assertSucceeds(
+    ownerDb.collection("users").doc(OWNER_UID).collection("discount_schemes").doc("disc_owner")
+      .set(makeScheme(OWNER_EMAIL, { label: "50+20%", firstPct: 50, secondPct: 20, sortOrder: 6 }))
+  );
+  await assertSucceeds(
+    spvDb.collection("users").doc(OWNER_UID).collection("discount_schemes").doc("disc_spv")
+      .set(makeScheme(SPV_EMAIL))
+  );
+  await assertSucceeds(
+    spvDb.collection("users").doc(OWNER_UID).collection("discount_schemes").doc("disc_spv").update({
+      label: "40+10%",
+      firstPct: 40,
+      secondPct: 10,
+      active: false,
+      updatedByEmail: SPV_EMAIL,
+      updatedAt: pastDate(500),
+    })
+  );
+
+  // SPV CANNOT spoof updatedByEmail or set out-of-range percentage (>100 or <0)
+  await assertFails(
+    spvDb.collection("users").doc(OWNER_UID).collection("discount_schemes").doc("disc_spoof")
+      .set(makeScheme(OWNER_EMAIL))
+  );
+  await assertFails(
+    spvDb.collection("users").doc(OWNER_UID).collection("discount_schemes").doc("disc_bad_pct")
+      .set(makeScheme(SPV_EMAIL, { firstPct: 120 }))
+  );
+  await assertFails(
+    ownerDb.collection("users").doc(OWNER_UID).collection("discount_schemes").doc("disc_neg_pct")
+      .set(makeScheme(OWNER_EMAIL, { secondPct: -5 }))
+  );
+
+  // SPG & GUDANG CAN read active/inactive discount schemes, CANNOT create/update/delete
+  await assertSucceeds(
+    spgDb.collection("users").doc(OWNER_UID).collection("discount_schemes").get()
+  );
+  await assertSucceeds(
+    gudangDb.collection("users").doc(OWNER_UID).collection("discount_schemes").get()
+  );
+  await assertFails(
+    spgDb.collection("users").doc(OWNER_UID).collection("discount_schemes").doc("disc_spg")
+      .set(makeScheme(SPG_EMAIL))
+  );
+  await assertFails(
+    gudangDb.collection("users").doc(OWNER_UID).collection("discount_schemes").doc("disc_spv").update({
+      active: false,
+      updatedAt: pastDate(300),
+    })
+  );
+  await assertFails(
+    spgDb.collection("users").doc(OWNER_UID).collection("discount_schemes").doc("disc_owner").delete()
+  );
+
+  // SPV CAN read monthly_sheets (Dashboard) read-only, CANNOT modify monthly_sheets
+  await assertSucceeds(
+    spvDb.collection("users").doc(OWNER_UID).collection("monthly_sheets").get()
+  );
+  await assertFails(
+    spvDb.collection("users").doc(OWNER_UID).collection("monthly_sheets").doc("RAMAYANA_12")
+      .set({
+        userId: OWNER_UID,
+        channel: "RAMAYANA",
+        monthIndex: 12,
+        monthName: "DESEMBER",
+        qty2024: 0, rev2024: 0, qty2025: 0, rev2025: 0,
+        qty2026: 0, rev2026: 0, qty2027: 0, rev2027: 0,
+        createdAt: now,
+        updatedAt: now,
+      })
+  );
+
+  // SPV CAN delete discount scheme
+  await assertSucceeds(
+    spvDb.collection("users").doc(OWNER_UID).collection("discount_schemes").doc("disc_spv").delete()
+  );
+});
+
+test("StockMovement garment size validation: allows S..5XL across Gudang & return edit, rejects invalid sizes", async () => {
+  const OWNER_UID = "owner_size_test";
+  const OWNER_EMAIL = "indraarzan@gmail.com";
+  const GUDANG_UID = "gudang_size_test";
+  const GUDANG_EMAIL = "gudang.size@gmail.com";
+
+  const ownerDb = testEnv
+    .authenticatedContext(OWNER_UID, { email: OWNER_EMAIL, email_verified: true })
+    .firestore();
+  const gudangDb = testEnv
+    .authenticatedContext(GUDANG_UID, { email: GUDANG_EMAIL, email_verified: true })
+    .firestore();
+
+  const now = pastDate(5000);
+
+  await assertSucceeds(
+    ownerDb.collection("users").doc(OWNER_UID).set({
+      userId: OWNER_UID,
+      storeName: "IE-BE Sales",
+      ownerEmail: OWNER_EMAIL,
+      spgEmails: [GUDANG_EMAIL],
+      spgStoreMap: { [GUDANG_EMAIL]: ["HO", "R100"] },
+      spgRoleMap: { [GUDANG_EMAIL]: "GUDANG" },
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  const validSizes = ["S", "M", "L", "2XL", "3XL", "4XL", "5XL"];
+  for (let i = 0; i < validSizes.length; i++) {
+    const sz = validSizes[i];
+    await assertSucceeds(
+      gudangDb.collection("users").doc(OWNER_UID).collection("stock_movements").doc(`mov_size_${i}`)
+        .set({
+          userId: OWNER_UID,
+          storeId: "HO",
+          storeName: "Gudang HO (Pusat Distribusi)",
+          channel: "RAMAYANA",
+          dateKey: "2026-12-29",
+          year: 2026,
+          monthIndex: 12,
+          type: i % 2 === 0 ? "IN_REGULAR" : "TRANSFER_OUT",
+          sku: "KAO-001",
+          size: sz,
+          qty: 5,
+          unitPrice: 75000,
+          subtotal: 375000,
+          counterpartStoreId: i % 2 === 0 ? "SUPPLIER" : "R100",
+          counterpartStoreName: i % 2 === 0 ? "PT Garment Jaya" : "Ramayana Bekasi",
+          submittedByEmail: GUDANG_EMAIL,
+          createdAt: now,
+          updatedAt: now,
+        })
+    );
+  }
+
+  // Invalid sizes must fail creation
+  for (const badSize of ["XS", "XL", "ALL", "XXL"]) {
+    await assertFails(
+      gudangDb.collection("users").doc(OWNER_UID).collection("stock_movements").doc(`mov_bad_${badSize}`)
+        .set({
+          userId: OWNER_UID,
+          storeId: "HO",
+          storeName: "Gudang HO (Pusat Distribusi)",
+          channel: "RAMAYANA",
+          dateKey: "2026-12-29",
+          year: 2026,
+          monthIndex: 12,
+          type: "TRANSFER_OUT",
+          sku: "KAO-001",
+          size: badSize,
+          qty: 5,
+          submittedByEmail: GUDANG_EMAIL,
+          createdAt: now,
+          updatedAt: now,
+        })
+    );
+  }
+
+  // GUDANG can create and update size on OUT_RETURN and STOK_AWAL
+  await assertSucceeds(
+    gudangDb.collection("users").doc(OWNER_UID).collection("stock_movements").doc("ret_size_1")
+      .set({
+        userId: OWNER_UID,
+        storeId: "R100",
+        storeName: "Ramayana Bekasi",
+        channel: "RAMAYANA",
+        dateKey: "2026-12-29",
+        year: 2026,
+        monthIndex: 12,
+        type: "OUT_RETURN",
+        sku: "KAO-001",
+        size: "2XL",
+        qty: 3,
+        unitPrice: 80000,
+        subtotal: 240000,
+        counterpartStoreId: "HO",
+        counterpartStoreName: "Gudang HO (Pusat Distribusi)",
+        referenceNo: "SJ-RT-2612-001",
+        status: "PENDING",
+        quantitySent: 3,
+        quantityReceived: 0,
+        submittedByEmail: GUDANG_EMAIL,
+        createdAt: now,
+        updatedAt: now,
+      })
+  );
+  await assertSucceeds(
+    gudangDb.collection("users").doc(OWNER_UID).collection("stock_movements").doc("ret_size_1")
+      .update({
+        size: "4XL",
+        qty: 4,
+        subtotal: 320000,
+        updatedAt: pastDate(500),
+      })
+  );
+  await assertFails(
+    gudangDb.collection("users").doc(OWNER_UID).collection("stock_movements").doc("ret_size_1")
+      .update({
+        size: "XS",
+        updatedAt: pastDate(400),
+      })
+  );
+});
+
+
+
 

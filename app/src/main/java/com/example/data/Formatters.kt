@@ -535,6 +535,31 @@ fun generateNextSjNumber(
     return "$prefix-$yyMM-${nextSeq.toString().padStart(3, '0')}"
 }
 
+fun generateSequentialSjNumbers(
+    type: MovementType,
+    dateKey: String,
+    existingMovements: List<StockMovement>,
+    count: Int,
+    isGudangPengiriman: Boolean = false,
+    isSupplierReceipt: Boolean = false
+): List<String> {
+    if (count <= 0) return emptyList()
+    val prefix = movementSjPrefix(type, isGudangPengiriman, isSupplierReceipt)
+    val (year, month) = parseDateKeyParts(dateKey)
+    val yyMM = "${(year % 100).toString().padStart(2, '0')}${month.toString().padStart(2, '0')}"
+    val regex = Regex("""\b$prefix-$yyMM-(\d+)\b""")
+    val maxSeq = existingMovements
+        .mapNotNull { mov ->
+            val combined = "${mov.referenceNo} ${mov.note}"
+            regex.find(combined)?.groupValues?.getOrNull(1)?.toIntOrNull()
+        }
+        .maxOrNull() ?: 0
+    return (1..count).map { offset ->
+        val seq = (maxSeq + offset).coerceAtLeast(1)
+        "$prefix-$yyMM-${seq.toString().padStart(3, '0')}"
+    }
+}
+
 fun <T> prependItemRow(existing: List<T>, newRow: T): List<T> =
     listOf(newRow) + existing
 

@@ -1,0 +1,741 @@
+import {
+  getRedirectResult,
+  onAuthStateChanged,
+  signInWithPopup,
+  signInWithRedirect,
+  signOut,
+  type User,
+} from "firebase/auth";
+import {
+  BarChart3,
+  Download,
+  FileSpreadsheet,
+  Home,
+  LayoutDashboard,
+  Moon,
+  Receipt,
+  Settings,
+  Sun,
+  Warehouse,
+} from "lucide-react";
+import { Component, type ReactNode, useCallback, useEffect, useMemo, useState } from "react";
+import { AccessDeniedScreen } from "./components/AccessDeniedScreen";
+import { AuthScreen } from "./components/AuthScreen";
+import { DiscountConfigModal } from "./components/DiscountConfigModal";
+import { SettingsModal } from "./components/SettingsModal";
+import { StockMovementModal, type StockModalConfig } from "./components/StockMovementModal";
+import { StoreManagementModal } from "./components/StoreManagementModal";
+import { SyncStatusBadge, SyncStatusBanner } from "./components/SyncStatusBanner";
+import { firebaseAuth, googleProvider } from "./firebase/config";
+import { AnalyticsPage } from "./pages/AnalyticsPage";
+import { DailySalesPage } from "./pages/DailySalesPage";
+import { DashboardPage } from "./pages/DashboardPage";
+import { GudangHomePage } from "./pages/GudangHomePage";
+import { SheetPage } from "./pages/SheetPage";
+import { SpgHomePage } from "./pages/SpgHomePage";
+import {
+  approveOrRejectReturn,
+  confirmOrRejectShipmentReceipt,
+  resolveWorkspace,
+  subscribeDailySales,
+  subscribeDiscountSchemes,
+  subscribeProfile,
+  subscribeStockMovements,
+  subscribeStores,
+} from "./services/kasirRepository";
+import {
+  SPG_LOCKED_YEAR,
+  type ChannelFilter,
+  type DailySaleEntry,
+  type DiscountScheme,
+  type KasirTab,
+  type MovementStatus,
+  type SalesChannel,
+  type StockMovement,
+  type StoreOutlet,
+  type SyncState,
+  type ThemeMode,
+  type UserProfile,
+  type WorkspaceSession,
+} from "./types/models";
+import { buildMonthlyRowsFromDailyEntries } from "./utils/formatters";
+
+interface BeforeInstallPromptEvent extends Event {
+  prompt: () => Promise<void>;
+  userChoice: Promise<{ outcome: "accepted" | "dismissed" }>;
+}
+
+class ErrorBoundary extends Component<{ children: ReactNode }, { hasError: boolean; message: string }> {
+  constructor(props: { children: ReactNode }) {
+    super(props);
+    this.state = { hasError: false, message: "" };
+  }
+  static getDerivedStateFromError(error: unknown) {
+    return {
+      hasError: true,
+      message: error instanceof Error ? error.message : "Terjadi kesalahan tampilan.",
+    };
+  }
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="auth-page">
+          <div className="auth-card">
+            <h2 style={{ margin: 0 }}>Terjadi Kesalahan</h2>
+            <div className="banner banner-red">{this.state.message}</div>
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={() => window.location.reload()}
+            >
+              Muat Ulang Halaman
+            </button>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
+interface ToastMessage {
+  id: number;
+  text: string;
+  kind: "success" | "error";
+}
+
+function AuthenticatedWorkspace({
+  user,
+  theme,
+  onToggleTheme,
+  canInstallPwa,
+  onInstallPwa,
+  onSignOut,
+}: {
+  user: User;
+  theme: ThemeMode;
+  onToggleTheme: () => void;
+  canInstallPwa: boolean;
+  onInstallPwa: () => void;
+  onSignOut: () => void;
+}) {
+  const [session, setSession] = useState<WorkspaceSession | null>(null);
+  const [resolving, setResolving] = useState(true);
+  const [retryCounter, setRetryCounter] = useState(0);
+
+  const [profile, setProfile] = useState<UserProfile | null>(null);
+  const [stores, setStores] = useState<StoreOutlet[]>([]);
+  const [dailySales, setDailySales] = useState<DailySaleEntry[]>([]);
+  const [stockMovements, setStockMovements] = useState<StockMovement[]>([]);
+  const [discountSchemes, setDiscountSchemes] = useState<DiscountScheme[]>([]);
+  const [syncState, setSyncState] = useState<SyncState>({
+    status: "LOADING",
+    detail: "Menghubungkan ke Firestore...",
+  });
+  const [syncError, setSyncError] = useState<string | null>(null);
+
+  const [activeTab, setActiveTab] = useState<KasirTab>("DASHBOARD");
+  const [previewMode, setPreviewMode] = useState<"OWNER" | "SPG" | "GUDANG">("OWNER");
+  const [selectedYear, setSelectedYear] = useState<number>(SPG_LOCKED_YEAR);
+  const [channelFilter, setChannelFilter] = useState<ChannelFilter>("ALL");
+  const [preselectedStoreId, setPreselectedStoreId] = useState<string | null>(null);
+
+  const [stockModalConfig, setStockModalConfig] = useState<StockModalConfig | null>(null);
+  const [discountModalOpen, setDiscountModalOpen] = useState(false);
+  const [storeManagerChannel, setStoreManagerChannel] = useState<SalesChannel | null>(null);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [toasts, setToasts] = useState<ToastMessage[]>([]);
+
+  const notify = useCallback((text: string, kind: "success" | "error" = "success") => {
+    const id = Date.now() + Math.random();
+    setToasts((prev) => [...prev.slice(-3), { id, text, kind }]);
+    setTimeout(() => {
+      setToasts((prev) => prev.filter((t) => t.id !== id));
+    }, 4200);
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    setResolving(true);
+    resolveWorkspace()
+      .then((ws) => {
+        if (cancelled) return;
+        setSession(ws);
+        if (ws.role === "GUDANG") setActiveTab("GUDANG_HOME");
+        else if (ws.role === "SPG") setActiveTab("SPG_HOME");
+        else if (ws.role === "SPV") setActiveTab("SPG_HOME");
+        else setActiveTab("DASHBOARD");
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setSession({
+          role: "UNAUTHORIZED",
+          workspaceOwnerUid: "",
+          ownerEmail: "",
+          userEmail: user.email ?? "",
+          assignedStoreIds: [],
+          reason: err instanceof Error ? err.message : "Gagal memverifikasi akses.",
+        });
+      })
+      .finally(() => {
+        if (!cancelled) setResolving(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [user.uid, user.email, retryCounter]);
+
+  useEffect(() => {
+    if (!session || session.role === "UNAUTHORIZED" || !session.workspaceOwnerUid) return;
+    const ownerUid = session.workspaceOwnerUid;
+    const isGudang = session.role === "GUDANG";
+    const assigned = isGudang ? [] : session.assignedStoreIds;
+    setSyncError(null);
+
+    const onErr = (err: Error) => {
+      setSyncError(err.message || "Gagal sinkronisasi Firestore.");
+    };
+
+    const uProfile = subscribeProfile(ownerUid, setProfile, onErr);
+    const uStores = subscribeStores(ownerUid, assigned, setStores, onErr);
+    const uMovs = subscribeStockMovements(
+      ownerUid,
+      assigned,
+      session.role === "OWNER" || session.role === "SPV" || isGudang || assigned.length === 0,
+      setStockMovements,
+      setSyncState,
+      onErr
+    );
+    const uSales = isGudang
+      ? () => {}
+      : subscribeDailySales(
+          ownerUid,
+          assigned,
+          session.role !== "GUDANG",
+          setDailySales,
+          setSyncState,
+          onErr
+        );
+    const uDiscounts = subscribeDiscountSchemes(ownerUid, setDiscountSchemes, onErr);
+
+    return () => {
+      uProfile();
+      uStores();
+      uMovs();
+      uSales();
+      uDiscounts();
+    };
+  }, [session, retryCounter]);
+
+  const monthlyRows = useMemo(
+    () => buildMonthlyRowsFromDailyEntries(dailySales),
+    [dailySales]
+  );
+
+  const navItems: Array<{ id: KasirTab; label: string; icon: ReactNode }> = useMemo(() => {
+    if (!session) return [];
+    if (session.role === "GUDANG" || (session.role === "OWNER" && previewMode === "GUDANG")) {
+      return [
+        { id: "GUDANG_HOME", label: "Gudang HO", icon: <Warehouse size={18} /> },
+      ];
+    }
+    if (session.role === "SPG" || (session.role === "OWNER" && previewMode === "SPG")) {
+      return [
+        { id: "SPG_HOME", label: "Beranda SPG", icon: <Home size={18} /> },
+        { id: "DAILY", label: "Input Jual", icon: <Receipt size={18} /> },
+      ];
+    }
+    if (session.role === "SPV") {
+      return [
+        { id: "SPG_HOME", label: "Beranda SPV", icon: <Home size={18} /> },
+        { id: "DASHBOARD", label: "Dashboard", icon: <LayoutDashboard size={18} /> },
+        { id: "DAILY", label: "Input Jual", icon: <Receipt size={18} /> },
+        { id: "GUDANG_HOME", label: "Gudang", icon: <Warehouse size={18} /> },
+      ];
+    }
+    return [
+      { id: "DASHBOARD", label: "Dashboard", icon: <LayoutDashboard size={18} /> },
+      { id: "SHEET", label: "Sheet", icon: <FileSpreadsheet size={18} /> },
+      { id: "ANALYTICS", label: "Analitik", icon: <BarChart3 size={18} /> },
+      { id: "GUDANG_HOME", label: "Gudang", icon: <Warehouse size={18} /> },
+      { id: "DAILY", label: "Input Jual", icon: <Receipt size={18} /> },
+    ];
+  }, [session, previewMode]);
+
+  useEffect(() => {
+    if (navItems.length > 0 && !navItems.some((item) => item.id === activeTab)) {
+      setActiveTab(navItems[0].id);
+    }
+  }, [navItems, activeTab]);
+
+  if (resolving || !session) {
+    return (
+      <div className="auth-page">
+        <div className="auth-card" style={{ textAlign: "center" }}>
+          <strong>Memverifikasi Akses Workspace...</strong>
+          <div className="muted" style={{ fontSize: 13 }}>
+            Menghubungkan akun {user.email} ke database IE-BE Sales.
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (session.role === "UNAUTHORIZED") {
+    return (
+      <AccessDeniedScreen
+        userEmail={session.userEmail || user.email || ""}
+        reason={session.reason}
+        onRetry={() => setRetryCounter((c) => c + 1)}
+        onSignOut={onSignOut}
+      />
+    );
+  }
+
+  const ownerUid = session.workspaceOwnerUid;
+
+  const handleQuickSale = (store: StoreOutlet) => {
+    setPreselectedStoreId(store.id);
+    setActiveTab("DAILY");
+  };
+
+  const handleQuickMovement = (
+    store: StoreOutlet,
+    tab?: "TERIMA" | "MUTASI" | "RETUR"
+  ) => {
+    setStockModalConfig({ kind: "STORE_MOVEMENT", store, initialTab: tab });
+  };
+
+  const handleApproveReturn = async (mov: StockMovement, approve: boolean, noteText: string) => {
+    try {
+      await approveOrRejectReturn(ownerUid, mov.id, approve, noteText);
+      notify(approve ? "Retur disetujui." : "Retur ditolak.", "success");
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "Gagal memproses retur.", "error");
+    }
+  };
+
+  const handleConfirmReceipt = async (
+    mov: StockMovement,
+    status: MovementStatus,
+    receivedQty: number,
+    prevStock: number,
+    noteText: string
+  ) => {
+    try {
+      await confirmOrRejectShipmentReceipt(
+        ownerUid,
+        mov.id,
+        status,
+        receivedQty,
+        prevStock,
+        noteText
+      );
+      notify("Konfirmasi penerimaan barang tersimpan.", "success");
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "Gagal konfirmasi barang.", "error");
+    }
+  };
+
+  return (
+    <div className="app-shell">
+      {/* Desktop Sidebar */}
+      <aside className="app-sidebar">
+        <div className="sidebar-brand">
+          <div className="brand-mark">IE</div>
+          <div style={{ minWidth: 0 }}>
+            <div className="brand-title">{profile?.storeName || "IE-BE Sales"}</div>
+            <div className="brand-sub">Role: {session.role}</div>
+          </div>
+        </div>
+
+        <nav className="sidebar-nav" aria-label="Menu Utama">
+          {navItems.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              className={`nav-item-btn ${activeTab === item.id ? "active" : ""}`}
+              onClick={() => setActiveTab(item.id)}
+            >
+              {item.icon}
+              <span>{item.label}</span>
+            </button>
+          ))}
+        </nav>
+
+        <div className="sidebar-footer">
+          {session.role === "OWNER" && previewMode !== "OWNER" && (
+            <button
+              type="button"
+              className="btn btn-sm btn-soft-emerald"
+              onClick={() => {
+                setPreviewMode("OWNER");
+                setActiveTab("DASHBOARD");
+              }}
+            >
+              Kembali ke Mode Owner
+            </button>
+          )}
+          {canInstallPwa && (
+            <button type="button" className="btn btn-sm btn-primary" onClick={onInstallPwa}>
+              <Download size={14} />
+              Install Web App (PWA)
+            </button>
+          )}
+          <div className="row-gap">
+            <button
+              type="button"
+              className="btn btn-sm"
+              style={{ flex: 1 }}
+              onClick={onToggleTheme}
+            >
+              {theme === "dark" ? <Sun size={14} /> : <Moon size={14} />}
+              {theme === "dark" ? "Terang" : "Gelap"}
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm"
+              style={{ flex: 1 }}
+              onClick={() => setSettingsOpen(true)}
+            >
+              <Settings size={14} />
+              Setelan
+            </button>
+          </div>
+        </div>
+      </aside>
+
+      {/* Main Content Wrap */}
+      <div className="app-main-wrap">
+        <header className="app-topbar">
+          <div className="topbar-left">
+            <div className="brand-mark mobile-only" style={{ width: 32, height: 32, fontSize: 12 }}>
+              IE
+            </div>
+            <div style={{ minWidth: 0 }}>
+              <div className="topbar-title">
+                {navItems.find((i) => i.id === activeTab)?.label || "IE-BE Sales"}
+              </div>
+              <div className="faint" style={{ fontSize: 11 }}>
+                {session.userEmail} · {session.role}
+              </div>
+            </div>
+          </div>
+
+          <div className="topbar-actions">
+            {session.role === "OWNER" && previewMode !== "OWNER" && (
+              <button
+                type="button"
+                className="btn btn-sm btn-soft-emerald mobile-only"
+                onClick={() => {
+                  setPreviewMode("OWNER");
+                  setActiveTab("DASHBOARD");
+                }}
+              >
+                Keluar Preview
+              </button>
+            )}
+            <SyncStatusBadge syncState={syncState} />
+            <button
+              type="button"
+              className="btn-icon mobile-only"
+              onClick={onToggleTheme}
+              aria-label="Ubah Tema"
+            >
+              {theme === "dark" ? <Sun size={17} /> : <Moon size={17} />}
+            </button>
+            <button
+              type="button"
+              className="btn-icon mobile-only"
+              onClick={() => setSettingsOpen(true)}
+              aria-label="Pengaturan"
+            >
+              <Settings size={17} />
+            </button>
+          </div>
+        </header>
+
+        <main className="app-content">
+          <SyncStatusBanner
+            syncState={syncState}
+            errorMessage={syncError}
+            compact
+            onRetry={() => setRetryCounter((c) => c + 1)}
+          />
+
+          {activeTab === "DASHBOARD" && (
+            <DashboardPage
+              role={session.role}
+              stores={stores}
+              dailySales={dailySales}
+              stockMovements={stockMovements}
+              monthlyRows={monthlyRows}
+              profile={profile}
+              selectedYear={selectedYear}
+              onSelectYear={setSelectedYear}
+              channelFilter={channelFilter}
+              onSelectChannelFilter={setChannelFilter}
+              onQuickSale={handleQuickSale}
+              onQuickMovement={(st) => handleQuickMovement(st)}
+              onOpenStoreManager={(ch) => setStoreManagerChannel(ch)}
+              onOpenDiscountConfig={() => setDiscountModalOpen(true)}
+              onOpenPendingReceipt={() => setActiveTab("SPG_HOME")}
+              onApproveReturn={handleApproveReturn}
+              onEditReturn={(mov) => setStockModalConfig({ kind: "EDIT_MOVEMENT", movement: mov })}
+              previewMode={previewMode}
+              onSwitchPreview={
+                session.role === "OWNER"
+                  ? (target) => {
+                      setPreviewMode(target);
+                      setActiveTab(
+                        target === "GUDANG" ? "GUDANG_HOME" : target === "SPG" ? "SPG_HOME" : "DASHBOARD"
+                      );
+                    }
+                  : undefined
+              }
+            />
+          )}
+
+          {activeTab === "SHEET" && (
+            <SheetPage
+              stores={stores}
+              dailySales={dailySales}
+              stockMovements={stockMovements}
+              monthlyRows={monthlyRows}
+              profile={profile}
+              selectedYear={selectedYear}
+              onNotify={notify}
+            />
+          )}
+
+          {activeTab === "ANALYTICS" && (
+            <AnalyticsPage
+              stores={stores}
+              dailySales={dailySales}
+              stockMovements={stockMovements}
+              monthlyRows={monthlyRows}
+              selectedYear={selectedYear}
+              onNotify={notify}
+            />
+          )}
+
+          {activeTab === "GUDANG_HOME" && (
+            <GudangHomePage
+              ownerUid={ownerUid}
+              role={session.role}
+              stores={stores}
+              stockMovements={stockMovements}
+              profile={profile}
+              onOpenStockModal={(cfg) => setStockModalConfig(cfg)}
+              onNotify={notify}
+            />
+          )}
+
+          {activeTab === "SPG_HOME" && (
+            <SpgHomePage
+              role={session.role}
+              stores={stores}
+              dailySales={dailySales}
+              stockMovements={stockMovements}
+              onQuickSale={handleQuickSale}
+              onQuickMovement={handleQuickMovement}
+              onConfirmReceipt={handleConfirmReceipt}
+              onApproveReturn={handleApproveReturn}
+              onEditReturn={(mov) => setStockModalConfig({ kind: "EDIT_MOVEMENT", movement: mov })}
+            />
+          )}
+
+          {activeTab === "DAILY" && (
+            <DailySalesPage
+              ownerUid={ownerUid}
+              role={session.role}
+              stores={stores}
+              dailySales={dailySales}
+              discountSchemes={discountSchemes}
+              preselectedStoreId={preselectedStoreId}
+              onNotify={notify}
+            />
+          )}
+        </main>
+      </div>
+
+      {/* Mobile Bottom Nav */}
+      <nav className="mobile-bottom-nav" aria-label="Navigasi Bawah">
+        {navItems.map((item) => (
+          <button
+            key={item.id}
+            type="button"
+            className={`bottom-nav-btn ${activeTab === item.id ? "active" : ""}`}
+            onClick={() => setActiveTab(item.id)}
+          >
+            {item.icon}
+            <span>{item.label}</span>
+          </button>
+        ))}
+      </nav>
+
+      {/* Modals */}
+      {stockModalConfig && (
+        <StockMovementModal
+          ownerUid={ownerUid}
+          role={session.role}
+          stores={stores}
+          existingMovements={stockMovements}
+          config={stockModalConfig}
+          onClose={() => setStockModalConfig(null)}
+          onSaved={(msg) => notify(msg, "success")}
+        />
+      )}
+
+      {discountModalOpen && (
+        <DiscountConfigModal
+          ownerUid={ownerUid}
+          schemes={discountSchemes}
+          onClose={() => setDiscountModalOpen(false)}
+          onNotify={notify}
+        />
+      )}
+
+      {storeManagerChannel && (
+        <StoreManagementModal
+          ownerUid={ownerUid}
+          initialChannel={storeManagerChannel}
+          stores={stores}
+          onClose={() => setStoreManagerChannel(null)}
+          onNotify={notify}
+        />
+      )}
+
+      {settingsOpen && (
+        <SettingsModal
+          ownerUid={ownerUid}
+          role={session.role}
+          userEmail={session.userEmail || user.email || ""}
+          profile={profile}
+          stores={stores}
+          theme={theme}
+          onToggleTheme={onToggleTheme}
+          canInstallPwa={canInstallPwa}
+          onInstallPwa={onInstallPwa}
+          onSignOut={onSignOut}
+          onClose={() => setSettingsOpen(false)}
+          onNotify={notify}
+        />
+      )}
+
+      {/* Toasts */}
+      <div className="toast-container" aria-live="polite">
+        {toasts.map((t) => (
+          <div key={t.id} className={`toast-item ${t.kind}`}>
+            {t.text}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+export function App() {
+  const [user, setUser] = useState<User | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [authBusy, setAuthBusy] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null);
+  const [theme, setTheme] = useState<ThemeMode>(() => {
+    const saved = localStorage.getItem("iebe_theme");
+    return saved === "light" ? "light" : "dark";
+  });
+
+  useEffect(() => {
+    document.documentElement.setAttribute("data-theme", theme);
+    localStorage.setItem("iebe_theme", theme);
+  }, [theme]);
+
+  useEffect(() => {
+    getRedirectResult(firebaseAuth).catch((err) => {
+      if (err instanceof Error && err.message) setAuthError(err.message);
+    });
+    return onAuthStateChanged(firebaseAuth, (u) => {
+      setUser(u);
+      setAuthReady(true);
+    });
+  }, []);
+
+  useEffect(() => {
+    const handler = (e: Event) => {
+      e.preventDefault();
+      setInstallPrompt(e as BeforeInstallPromptEvent);
+    };
+    window.addEventListener("beforeinstallprompt", handler);
+    return () => window.removeEventListener("beforeinstallprompt", handler);
+  }, []);
+
+  const handleSignIn = async () => {
+    setAuthBusy(true);
+    setAuthError(null);
+    try {
+      await signInWithPopup(firebaseAuth, googleProvider);
+    } catch (err) {
+      const code = (err as { code?: string })?.code ?? "";
+      if (
+        code === "auth/popup-blocked" ||
+        code === "auth/operation-not-supported-in-this-environment"
+      ) {
+        await signInWithRedirect(firebaseAuth, googleProvider);
+        return;
+      }
+      if (code !== "auth/popup-closed-by-user") {
+        setAuthError(err instanceof Error ? err.message : "Gagal masuk dengan Google.");
+      }
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleInstallPwa = async () => {
+    if (!installPrompt) return;
+    await installPrompt.prompt();
+    const res = await installPrompt.userChoice;
+    if (res.outcome === "accepted") setInstallPrompt(null);
+  };
+
+  const handleSignOut = async () => {
+    await signOut(firebaseAuth);
+  };
+
+  const toggleTheme = () => setTheme((t) => (t === "dark" ? "light" : "dark"));
+
+  if (!authReady) {
+    return (
+      <div className="auth-page">
+        <div className="auth-card" style={{ textAlign: "center" }}>
+          <strong>Memuat IE-BE Sales...</strong>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <ErrorBoundary>
+      {!user ? (
+        <AuthScreen
+          loading={authBusy}
+          errorMessage={authError}
+          onSignIn={handleSignIn}
+          canInstallPwa={installPrompt !== null}
+          onInstallPwa={handleInstallPwa}
+        />
+      ) : (
+        <AuthenticatedWorkspace
+          key={user.uid}
+          user={user}
+          theme={theme}
+          onToggleTheme={toggleTheme}
+          canInstallPwa={installPrompt !== null}
+          onInstallPwa={handleInstallPwa}
+          onSignOut={handleSignOut}
+        />
+      )}
+    </ErrorBoundary>
+  );
+}

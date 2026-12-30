@@ -63,7 +63,7 @@ import com.example.ui.printSuratJalan
 import com.example.ui.theme.JetBrainsMonoFamily
 
 private val COL_SKU_NAME = 136.dp
-private val COL_SKU_CAT = 82.dp
+private val COL_SKU_SIZE = 54.dp
 private val COL_SKU_NUM = 68.dp
 private val COL_SKU_STATUS = 84.dp
 
@@ -299,7 +299,7 @@ fun WarehouseSkuStatusTable(
                 Row(modifier = Modifier.fillMaxWidth()) {
                     // Sticky Left Column: SKU / Produk
                     Column(modifier = Modifier.width(COL_SKU_NAME)) {
-                        SkuHeaderCell("SKU / PRODUK", COL_SKU_NAME, TextAlign.Start)
+                        SkuHeaderCell("SKU / ARTIKEL", COL_SKU_NAME, TextAlign.Start)
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                         rows.forEachIndexed { idx, row ->
                             val isSelected = activeSkuFilter.isNotBlank() &&
@@ -321,22 +321,14 @@ fun WarehouseSkuStatusTable(
                                     .padding(horizontal = 10.dp),
                                 contentAlignment = Alignment.CenterStart
                             ) {
-                                Column {
-                                    Text(
-                                        text = row.displaySku,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Text(
-                                        text = row.bucketLabel,
-                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1
-                                    )
-                                }
+                                Text(
+                                    text = row.displaySku,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
                             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
                         }
@@ -364,7 +356,7 @@ fun WarehouseSkuStatusTable(
                             .horizontalScroll(hScroll)
                     ) {
                         Row {
-                            SkuHeaderCell("KATEGORI", COL_SKU_CAT, TextAlign.Start)
+                            SkuHeaderCell("SIZE", COL_SKU_SIZE, TextAlign.Center)
                             SkuHeaderCell("AWAL", COL_SKU_NUM)
                             SkuHeaderCell("MASUK", COL_SKU_NUM)
                             SkuHeaderCell("KIRIM", COL_SKU_NUM)
@@ -390,7 +382,21 @@ fun WarehouseSkuStatusTable(
                                 modifier = Modifier.background(rowBg),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                SkuTextCell(row.categoryLabel, COL_SKU_CAT, TextAlign.Start)
+                                Box(
+                                    modifier = Modifier
+                                        .width(COL_SKU_SIZE)
+                                        .height(48.dp)
+                                        .padding(horizontal = 4.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = row.sizeLabel.ifBlank { "-" },
+                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+                                        fontWeight = if (row.sizeLabel.isNotBlank()) FontWeight.Bold else FontWeight.Normal,
+                                        color = if (row.sizeLabel.isNotBlank()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1
+                                    )
+                                }
                                 SkuNumCell(formatNumber(row.stokAwal), COL_SKU_NUM)
                                 SkuNumCell(formatNumber(row.supplierIn), COL_SKU_NUM)
                                 SkuNumCell(formatNumber(row.kirimToko), COL_SKU_NUM)
@@ -413,7 +419,7 @@ fun WarehouseSkuStatusTable(
                                 .background(MaterialTheme.colorScheme.primaryContainer),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            SkuTextCell("Semua", COL_SKU_CAT, TextAlign.Start, bold = true, color = MaterialTheme.colorScheme.onPrimaryContainer)
+                            Spacer(modifier = Modifier.width(COL_SKU_SIZE))
                             SkuNumCell(formatNumber(rows.sumOf { it.stokAwal }), COL_SKU_NUM, bold = true, color = MaterialTheme.colorScheme.onPrimaryContainer)
                             SkuNumCell(formatNumber(rows.sumOf { it.supplierIn }), COL_SKU_NUM, bold = true, color = MaterialTheme.colorScheme.onPrimaryContainer)
                             SkuNumCell(formatNumber(rows.sumOf { it.kirimToko }), COL_SKU_NUM, bold = true, color = MaterialTheme.colorScheme.onPrimaryContainer)
@@ -452,35 +458,6 @@ private fun SkuHeaderCell(text: String, width: Dp, align: TextAlign = TextAlign.
     }
 }
 
-@Composable
-private fun SkuTextCell(
-    text: String,
-    width: Dp,
-    align: TextAlign = TextAlign.Start,
-    bold: Boolean = false,
-    color: Color = Color.Unspecified
-) {
-    Box(
-        modifier = Modifier
-            .width(width)
-            .height(48.dp)
-            .padding(horizontal = 8.dp),
-        contentAlignment = when (align) {
-            TextAlign.Center -> Alignment.Center
-            TextAlign.End -> Alignment.CenterEnd
-            else -> Alignment.CenterStart
-        }
-    ) {
-        Text(
-            text = text,
-            style = MaterialTheme.typography.labelSmall,
-            fontWeight = if (bold) FontWeight.Bold else FontWeight.Normal,
-            color = if (color != Color.Unspecified) color else MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
-    }
-}
 
 @Composable
 private fun SkuNumCell(
@@ -553,6 +530,9 @@ fun SavedSuratJalanPreviewDialog(
         grouped.map { mov ->
             StockMovementItemDraft(
                 id = mov.id,
+                sku = mov.sku,
+                size = mov.resolvedSizeLabel,
+                includeCategoryMetadata = false,
                 category = mov.resolvedCategory,
                 bucket = mov.resolvedBucket,
                 qtyText = mov.qty.toString(),
@@ -627,10 +607,12 @@ fun SavedSuratJalanPreviewDialog(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
+                                val sizeBadge = item.cleanSize.takeIf { it.isNotBlank() }?.let { " · Size $it" }.orEmpty()
                                 Text(
-                                    text = "${idx + 1}. ${item.category.label} · ${item.bucket.shortLabel}",
+                                    text = "${idx + 1}. ${item.cleanSku.ifBlank { "Item #${idx + 1}" }}$sizeBadge",
                                     style = MaterialTheme.typography.bodySmall,
-                                    fontWeight = FontWeight.SemiBold
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.weight(1f).padding(end = 8.dp)
                                 )
                                 Text(
                                     text = "${formatNumber(item.qty)} pcs",
@@ -692,7 +674,8 @@ fun SavedSuratJalanPreviewDialog(
                             note = cleanNote,
                             extraHeaderLine = if (isSupplier && refNo.isNotBlank()) "Ref. SJ Supplier: $refNo" else "",
                             leftSignatureLabel = if (isSupplier) "Supplier / Ekspedisi" else "Pengirim / Gudang HO",
-                            rightSignatureLabel = if (isSupplier || isReturn) "Penerima / Gudang HO" else "Penerima / Toko"
+                            rightSignatureLabel = if (isSupplier || isReturn) "Penerima / Gudang HO" else "Penerima / Toko",
+                            hideCategory = true
                         )
                     },
                     modifier = Modifier.testTag("print_saved_sj_button")
@@ -710,7 +693,8 @@ fun SavedSuratJalanPreviewDialog(
                             sourceLabel = sourceLabel,
                             destLabel = destLabel,
                             items = draftItems,
-                            note = cleanNote
+                            note = cleanNote,
+                            hideCategory = true
                         )
                         val intent = Intent(Intent.ACTION_SEND).apply {
                             type = "text/plain"

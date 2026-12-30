@@ -112,8 +112,16 @@ fun PendingReturnApprovalBanner(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
+                            val itemLabel = when {
+                                mov.sku.isNotBlank() -> buildString {
+                                    append(" · SKU: ${mov.sku}")
+                                    if (mov.resolvedSizeLabel.isNotBlank()) append(" (${mov.resolvedSizeLabel})")
+                                }
+                                mov.productCategory.isNotBlank() -> " · ${mov.resolvedCategory.label}"
+                                else -> ""
+                            }
                             Text(
-                                text = "${formatDateDisplay(mov.dateKey)} · ${mov.resolvedCategory.label} · ${formatNumber(mov.resolvedSentQty)} pcs",
+                                text = "${formatDateDisplay(mov.dateKey)}$itemLabel · ${formatNumber(mov.resolvedSentQty)} pcs",
                                 style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -215,8 +223,20 @@ private fun SpvReturnApprovalDialog(
                             style = MaterialTheme.typography.bodySmall
                         )
                         Text("Tanggal: ${formatDateDisplay(movement.dateKey)}", style = MaterialTheme.typography.bodySmall)
+                        val detailSummary = buildString {
+                            if (movement.sku.isNotBlank()) {
+                                append("SKU: ${movement.sku}")
+                                if (movement.resolvedSizeLabel.isNotBlank()) {
+                                    append(" (Size ${movement.resolvedSizeLabel})")
+                                }
+                                append(" · ")
+                            } else if (movement.productCategory.isNotBlank()) {
+                                append("${movement.resolvedCategory.label} · ${movement.resolvedBucket.shortLabel} · ")
+                            }
+                            append("${formatNumber(movement.resolvedSentQty)} pcs")
+                        }
                         Text(
-                            text = "${movement.resolvedCategory.label} · ${movement.resolvedBucket.shortLabel} · ${formatNumber(movement.resolvedSentQty)} pcs",
+                            text = detailSummary,
                             style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily),
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.primary

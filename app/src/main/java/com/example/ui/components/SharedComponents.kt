@@ -662,7 +662,7 @@ fun StoreSettingsSheet(
                             }
                         }
 
-                        // Role Selector: SPG / SPV vs Gudang
+                        // Role Selector: SPG vs SPV (Supervisor) vs Gudang
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text(
                                 text = "Peran Hak Akses",
@@ -676,6 +676,21 @@ fun StoreSettingsSheet(
                             ) {
                                 AccessRole.entries.forEach { role ->
                                     val isSelected = newSpgRole == role
+                                    val chipLabel = when (role) {
+                                        AccessRole.SPG -> "SPG (Kasir & Stok)"
+                                        AccessRole.SPV -> "SPV (Dashboard, Diskon & Edit Retur)"
+                                        AccessRole.GUDANG -> "Gudang (Mutasi & Edit Retur)"
+                                    }
+                                    val chipBg = when (role) {
+                                        AccessRole.GUDANG -> MaterialTheme.colorScheme.tertiaryContainer
+                                        AccessRole.SPV -> MaterialTheme.colorScheme.secondaryContainer
+                                        AccessRole.SPG -> MaterialTheme.colorScheme.primaryContainer
+                                    }
+                                    val chipFg = when (role) {
+                                        AccessRole.GUDANG -> MaterialTheme.colorScheme.onTertiaryContainer
+                                        AccessRole.SPV -> MaterialTheme.colorScheme.onSecondaryContainer
+                                        AccessRole.SPG -> MaterialTheme.colorScheme.onPrimaryContainer
+                                    }
                                     FilterChip(
                                         selected = isSelected,
                                         onClick = { newSpgRole = role },
@@ -690,40 +705,27 @@ fun StoreSettingsSheet(
                                         } else null,
                                         label = {
                                             Text(
-                                                text = if (role == AccessRole.GUDANG) {
-                                                    "Gudang (Mutasi & Retur)"
-                                                } else {
-                                                    "SPG / SPV (Penjualan & Stok)"
-                                                },
+                                                text = chipLabel,
                                                 maxLines = 1
                                             )
                                         },
                                         colors = FilterChipDefaults.filterChipColors(
-                                            selectedContainerColor = if (role == AccessRole.GUDANG) {
-                                                MaterialTheme.colorScheme.tertiaryContainer
-                                            } else {
-                                                MaterialTheme.colorScheme.primaryContainer
-                                            },
-                                            selectedLabelColor = if (role == AccessRole.GUDANG) {
-                                                MaterialTheme.colorScheme.onTertiaryContainer
-                                            } else {
-                                                MaterialTheme.colorScheme.onPrimaryContainer
-                                            },
-                                            selectedLeadingIconColor = if (role == AccessRole.GUDANG) {
-                                                MaterialTheme.colorScheme.onTertiaryContainer
-                                            } else {
-                                                MaterialTheme.colorScheme.onPrimaryContainer
-                                            }
+                                            selectedContainerColor = chipBg,
+                                            selectedLabelColor = chipFg,
+                                            selectedLeadingIconColor = chipFg
                                         ),
                                         modifier = Modifier.testTag("access_role_chip_${role.name.lowercase()}")
                                     )
                                 }
                             }
                             Text(
-                                text = if (newSpgRole == AccessRole.GUDANG) {
-                                    "Menu input penjualan harian akan disembunyikan. Akun Gudang hanya bisa kirim Mutasi & terima Retur."
-                                } else {
-                                    "Akun SPG/SPV dapat menginput penjualan harian, terima barang & mutasi."
+                                text = when (newSpgRole) {
+                                    AccessRole.GUDANG ->
+                                        "Akun Gudang dapat mengirim mutasi barang, menerima retur, serta mengedit data retur yang sudah tersimpan."
+                                    AccessRole.SPV ->
+                                        "Akun SPV (Supervisor) mendapat akses Dasbor, konfigurasi Skema Diskon, persetujuan retur, serta edit data retur tersimpan."
+                                    AccessRole.SPG ->
+                                        "Akun SPG dapat menginput penjualan harian, terima barang, mutasi & ajukan retur (tanpa izin edit retur tersimpan)."
                                 },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -751,7 +753,7 @@ fun StoreSettingsSheet(
 
                         if (spgEmails.isEmpty()) {
                             Text(
-                                text = "Belum ada email SPG/SPV atau Gudang terdaftar.",
+                                text = "Belum ada email SPG, SPV, atau Gudang terdaftar.",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -760,6 +762,16 @@ fun StoreSettingsSheet(
                                 val normalizedEmail = email.trim().lowercase()
                                 val mappedIds = spgStoreIdsMap[normalizedEmail].orEmpty()
                                 val mappedRole = spgRoleIdsMap[normalizedEmail] ?: AccessRole.SPG
+                                val roleBadgeBg = when (mappedRole) {
+                                    AccessRole.GUDANG -> MaterialTheme.colorScheme.tertiaryContainer
+                                    AccessRole.SPV -> MaterialTheme.colorScheme.secondaryContainer
+                                    AccessRole.SPG -> MaterialTheme.colorScheme.primaryContainer
+                                }
+                                val roleBadgeFg = when (mappedRole) {
+                                    AccessRole.GUDANG -> MaterialTheme.colorScheme.onTertiaryContainer
+                                    AccessRole.SPV -> MaterialTheme.colorScheme.onSecondaryContainer
+                                    AccessRole.SPG -> MaterialTheme.colorScheme.onPrimaryContainer
+                                }
                                 Surface(
                                     shape = RoundedCornerShape(10.dp),
                                     color = MaterialTheme.colorScheme.surfaceContainerLowest,
@@ -784,21 +796,13 @@ fun StoreSettingsSheet(
                                                 )
                                                 Surface(
                                                     shape = RoundedCornerShape(6.dp),
-                                                    color = if (mappedRole == AccessRole.GUDANG) {
-                                                        MaterialTheme.colorScheme.tertiaryContainer
-                                                    } else {
-                                                        MaterialTheme.colorScheme.primaryContainer
-                                                    }
+                                                    color = roleBadgeBg
                                                 ) {
                                                     Text(
                                                         text = mappedRole.shortLabel.uppercase(),
                                                         style = MaterialTheme.typography.labelSmall,
                                                         fontWeight = FontWeight.Bold,
-                                                        color = if (mappedRole == AccessRole.GUDANG) {
-                                                            MaterialTheme.colorScheme.onTertiaryContainer
-                                                        } else {
-                                                            MaterialTheme.colorScheme.onPrimaryContainer
-                                                        },
+                                                        color = roleBadgeFg,
                                                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
                                                     )
                                                 }
