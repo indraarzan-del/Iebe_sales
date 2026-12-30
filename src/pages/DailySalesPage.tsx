@@ -704,65 +704,122 @@ export function DailySalesPage({
         {todaysEntries.length === 0 ? (
           <div className="empty-state">Belum ada transaksi tercatat pada tanggal ini.</div>
         ) : (
-          <div className="table-wrap">
-            <table className="data-table">
-              <thead>
-                <tr>
-                  <th>Toko / SPG</th>
-                  <th>Kategori</th>
-                  <th>Diskon</th>
-                  <th className="r">Qty</th>
-                  <th className="r">Omzet</th>
-                  <th className="r">Aksi</th>
-                </tr>
-              </thead>
-              <tbody>
-                {todaysEntries.map((entry) => (
-                  <tr key={entry.id}>
-                    <td>
-                      <strong>{entry.storeName}</strong>
-                      <div className="faint" style={{ fontSize: 11 }}>
-                        {entry.spgName || "-"} · {entry.status}
+          <>
+            {/* Mobile compact history list (<= 768px) */}
+            <div className="spg-mobile-list" aria-label="Ringkasan riwayat penjualan">
+              {todaysEntries.map((entry) => {
+                const noteText = entry.note
+                  ? (() => {
+                      const firstToken = entry.note.split(/[\s·]+/)[0] || "";
+                      const parsed = firstToken.length >= 5 ? parseSkuCode(firstToken) : null;
+                      return parsed && parsed.isKnownCategory
+                        ? `${entry.note.slice(0, 32)} · ${parsed.categoryName}`
+                        : entry.note.slice(0, 40);
+                    })()
+                  : "";
+                return (
+                  <div key={entry.id} className="spg-history-card">
+                    <div className="spg-history-main">
+                      <div className="spg-history-title">
+                        <strong>{entry.storeName}</strong>
+                        <span className="badge badge-neutral" style={{ fontSize: 9.5, padding: "1px 6px" }}>
+                          {entry.status}
+                        </span>
                       </div>
-                    </td>
-                    <td>
-                      <div>{entry.productCategory}</div>
-                      {entry.note && (() => {
-                        const firstToken = entry.note.split(/[\s·]+/)[0] || "";
-                        const parsed = firstToken.length >= 5 ? parseSkuCode(firstToken) : null;
-                        const label =
-                          parsed && parsed.isKnownCategory
-                            ? `${entry.note.slice(0, 32)} · ${parsed.categoryName}`
-                            : entry.note.slice(0, 40);
-                        return (
-                          <div className="faint" style={{ fontSize: 11 }}>
-                            {label}
-                          </div>
-                        );
-                      })()}
-                    </td>
-                    <td>{entry.discountLabel || "Normal"}</td>
-                    <td className="r tabular">{formatNumber(entry.qty)}</td>
-                    <td className="r tabular" style={{ fontWeight: 700, color: "var(--emerald)" }}>
-                      {formatRupiah(entry.revenue)}
-                    </td>
-                    <td className="r">
-                      {(role === "OWNER" || role === "SPV" || role === "SPG") && (
-                        <button
-                          type="button"
-                          className="btn btn-sm btn-soft-danger"
-                          onClick={() => handleDeleteEntry(entry)}
-                          title="Hapus Catatan"
-                        >
-                          <Trash2 size={13} />
-                        </button>
+                      <div className="spg-history-sub">
+                        {entry.productCategory}
+                        {entry.discountLabel ? ` · ${entry.discountLabel}` : ""}
+                        {entry.spgName ? ` · ${entry.spgName}` : ""}
+                      </div>
+                      {noteText && (
+                        <div className="spg-history-note">{noteText}</div>
                       )}
-                    </td>
+                    </div>
+                    <div className="spg-history-right">
+                      <div className="tabular spg-history-net">
+                        {formatRupiah(entry.revenue)}
+                      </div>
+                      <div className="spg-history-qty-row">
+                        <span className="faint tabular">{formatNumber(entry.qty)} pcs</span>
+                        {(role === "OWNER" || role === "SPV" || role === "SPG") && (
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-soft-danger spg-history-del"
+                            onClick={() => handleDeleteEntry(entry)}
+                            aria-label="Hapus Catatan"
+                            title="Hapus Catatan"
+                          >
+                            <Trash2 size={12} />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Desktop / wider controlled-scroll table with sticky headers */}
+            <div className="table-wrap spg-desktop-table" style={{ maxHeight: 460, overflowY: "auto" }}>
+              <table className="data-table">
+                <thead>
+                  <tr>
+                    <th>Toko / SPG</th>
+                    <th>Kategori</th>
+                    <th>Diskon</th>
+                    <th className="r">Qty</th>
+                    <th className="r">Omzet</th>
+                    <th className="r">Aksi</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                </thead>
+                <tbody>
+                  {todaysEntries.map((entry) => (
+                    <tr key={entry.id}>
+                      <td>
+                        <strong>{entry.storeName}</strong>
+                        <div className="faint" style={{ fontSize: 11 }}>
+                          {entry.spgName || "-"} · {entry.status}
+                        </div>
+                      </td>
+                      <td>
+                        <div>{entry.productCategory}</div>
+                        {entry.note && (() => {
+                          const firstToken = entry.note.split(/[\s·]+/)[0] || "";
+                          const parsed = firstToken.length >= 5 ? parseSkuCode(firstToken) : null;
+                          const label =
+                            parsed && parsed.isKnownCategory
+                              ? `${entry.note.slice(0, 32)} · ${parsed.categoryName}`
+                              : entry.note.slice(0, 40);
+                          return (
+                            <div className="faint" style={{ fontSize: 11 }}>
+                              {label}
+                            </div>
+                          );
+                        })()}
+                      </td>
+                      <td>{entry.discountLabel || "Normal"}</td>
+                      <td className="r tabular">{formatNumber(entry.qty)}</td>
+                      <td className="r tabular" style={{ fontWeight: 700, color: "var(--emerald)" }}>
+                        {formatRupiah(entry.revenue)}
+                      </td>
+                      <td className="r">
+                        {(role === "OWNER" || role === "SPV" || role === "SPG") && (
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-soft-danger"
+                            onClick={() => handleDeleteEntry(entry)}
+                            title="Hapus Catatan"
+                          >
+                            <Trash2 size={13} />
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </>
         )}
       </section>
     </div>

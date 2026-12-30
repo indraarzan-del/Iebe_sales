@@ -257,7 +257,7 @@ export function QuickScanSalesPanel({
   ].filter(Boolean);
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+    <div className="quick-scan-panel" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
       <BarcodeScannerBar
         compact
         focusSignal={scannerFocusTick}
@@ -270,7 +270,7 @@ export function QuickScanSalesPanel({
 
       {/* 1-Line Compact Readout */}
       <div
-        className="card-tint"
+        className="card-tint quick-scan-readout"
         style={{
           padding: "8px 12px",
           display: "flex",
@@ -332,8 +332,8 @@ export function QuickScanSalesPanel({
       </div>
 
       {/* Minimal SPG Input: Qty, Harga (role-aware), Diskon */}
-      <div className="sku-item-card" style={{ gap: 12 }}>
-        <div className="grid-2" style={{ gap: 10 }}>
+      <div className="sku-item-card quick-scan-form-card" style={{ gap: 12 }}>
+        <div className="grid-2 quick-scan-grid" style={{ gap: 10 }}>
           <div className="field-group">
             <label className="field-label" htmlFor="quick-scan-qty">
               Qty (pcs)
@@ -341,8 +341,7 @@ export function QuickScanSalesPanel({
             <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
               <button
                 type="button"
-                className="btn"
-                style={{ minWidth: 44, minHeight: 44, padding: 0 }}
+                className="btn quick-scan-qty-btn"
                 aria-label="Kurangi Qty"
                 onClick={() => adjustQty(-1)}
               >
@@ -354,15 +353,13 @@ export function QuickScanSalesPanel({
                 type="number"
                 inputMode="numeric"
                 min={1}
-                className="input tabular"
-                style={{ textAlign: "center", fontWeight: 800, fontSize: 17, minHeight: 44 }}
+                className="input tabular quick-scan-qty-input"
                 value={qtyText}
                 onChange={(e) => setQtyText(e.target.value)}
               />
               <button
                 type="button"
-                className="btn"
-                style={{ minWidth: 44, minHeight: 44, padding: 0 }}
+                className="btn quick-scan-qty-btn"
                 aria-label="Tambah Qty"
                 onClick={() => adjustQty(1)}
               >
@@ -394,9 +391,8 @@ export function QuickScanSalesPanel({
               inputMode="numeric"
               min={0}
               readOnly={isPriceLocked}
-              className="input tabular"
+              className="input tabular quick-scan-price-input"
               style={{
-                minHeight: 44,
                 fontWeight: 700,
                 background: isPriceLocked ? "var(--bg-subtle)" : undefined,
                 opacity: isPriceLocked ? 0.9 : 1,
@@ -427,13 +423,12 @@ export function QuickScanSalesPanel({
               </span>
             )}
           </div>
-          <div className="chip-row">
+          <div className="chip-row quick-scan-chip-row">
             {availableSchemes.map((sch) => (
               <button
                 key={sch.id}
                 type="button"
-                className={`chip-btn ${activeScheme.id === sch.id ? "active" : ""}`}
-                style={{ minHeight: 38, padding: "6px 12px" }}
+                className={`chip-btn quick-scan-chip-btn ${activeScheme.id === sch.id ? "active" : ""}`}
                 onClick={() => setSchemeId(sch.id)}
               >
                 {sch.firstPct === 0 && sch.secondPct === 0 ? "0% (Normal)" : sch.label}
@@ -506,7 +501,7 @@ export function QuickScanSalesPanel({
 
         {/* Live Subtotal & Netto + Fast Actions */}
         <div
-          className="card-tint"
+          className="card-tint quick-scan-summary-bar"
           style={{
             display: "flex",
             flexWrap: "wrap",
@@ -516,43 +511,38 @@ export function QuickScanSalesPanel({
             padding: "10px 12px",
           }}
         >
-          <div style={{ minWidth: 160 }}>
-            <div className="muted tabular" style={{ fontSize: 12 }}>
+          <div style={{ minWidth: 0, flex: "1 1 160px" }}>
+            <div className="muted tabular quick-scan-subtotal">
               Subtotal: {formatRupiah(subtotal)}
               {discountAmount > 0 ? ` · Diskon: -${formatRupiah(discountAmount)}` : ""}
             </div>
-            <div
-              className="tabular"
-              style={{ fontSize: 20, fontWeight: 800, color: "var(--emerald)" }}
-            >
+            <div className="tabular quick-scan-netto">
               Netto: {formatRupiah(netto)}
               {qtyNum > 0 ? (
-                <span className="faint" style={{ fontSize: 12, fontWeight: 600, marginLeft: 6 }}>
+                <span className="faint" style={{ fontSize: 11.5, fontWeight: 600, marginLeft: 6 }}>
                   ({formatNumber(qtyNum)} pcs)
                 </span>
               ) : null}
             </div>
           </div>
 
-          <div className="row-gap" style={{ gap: 8, flexWrap: "wrap" }}>
+          <div className="row-gap quick-scan-actions" style={{ gap: 8, flexWrap: "wrap" }}>
             <button
               type="button"
-              className="btn"
-              style={{ minHeight: 44 }}
+              className="btn quick-scan-action-btn"
               disabled={saving}
               onClick={() => resetForNextScan(true)}
             >
-              <RotateCcw size={15} />
+              <RotateCcw size={14} />
               Scan Lanjut
             </button>
             <button
               type="button"
-              className="btn btn-primary"
-              style={{ minHeight: 44 }}
+              className="btn btn-primary quick-scan-action-btn"
               disabled={saving || !rawSku.trim()}
               onClick={() => void handleSaveAndContinue()}
             >
-              <Save size={15} />
+              <Save size={14} />
               {saving ? "Menyimpan..." : "Simpan & Scan Lanjut"}
             </button>
           </div>

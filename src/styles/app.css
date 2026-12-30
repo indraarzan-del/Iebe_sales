@@ -1136,3 +1136,419 @@ button:disabled {
   text-overflow: ellipsis;
   pointer-events: none;
 }
+
+/* Quick Scan Sales Panel default (desktop / non-SPG) sizing */
+.quick-scan-qty-btn {
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0;
+}
+
+.quick-scan-qty-input {
+  text-align: center;
+  font-weight: 800;
+  font-size: 17px;
+  min-height: 44px;
+}
+
+.quick-scan-price-input {
+  min-height: 44px;
+}
+
+.quick-scan-chip-btn {
+  min-height: 38px;
+  padding: 6px 12px;
+}
+
+.quick-scan-subtotal {
+  font-size: 12px;
+}
+
+.quick-scan-netto {
+  font-size: 20px;
+  font-weight: 800;
+  color: var(--emerald);
+}
+
+.quick-scan-action-btn {
+  min-height: 44px;
+}
+
+/* Responsive History List vs Table */
+.spg-mobile-list {
+  display: none;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.spg-desktop-table {
+  display: block;
+}
+
+.spg-history-card {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--bg-card-tint);
+}
+
+.spg-history-main {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.spg-history-title {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+  font-size: 13px;
+  line-height: 1.25;
+}
+
+.spg-history-sub {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.spg-history-note {
+  font-size: 11px;
+  color: var(--text-faint);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.spg-history-right {
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+  text-align: right;
+}
+
+.spg-history-net {
+  font-size: 12.5px;
+  font-weight: 800;
+  color: var(--emerald);
+  white-space: nowrap;
+}
+
+.spg-history-qty-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+}
+
+.spg-history-del {
+  min-height: 26px !important;
+  min-width: 26px !important;
+  padding: 3px 6px !important;
+}
+
+/* Mobile Compact Layout khusus Role SPG (<= 768px) */
+@media (max-width: 768px) {
+  .app-shell.spg-compact {
+    --topbar-height: 52px;
+    --bottom-nav-height: 56px;
+    font-size: 13px;
+    max-width: 100vw;
+    overflow-x: clip;
+  }
+
+  .app-shell.spg-compact .app-topbar {
+    padding: 0 10px;
+    gap: 8px;
+  }
+
+  .app-shell.spg-compact .topbar-title {
+    font-size: 14px;
+  }
+
+  .app-shell.spg-compact .brand-mark {
+    width: 30px;
+    height: 30px;
+    border-radius: 8px;
+  }
+
+  .app-shell.spg-compact .app-content {
+    padding: 10px 10px calc(var(--bottom-nav-height) + 14px + env(safe-area-inset-bottom, 0px));
+    gap: 10px;
+    max-width: 100%;
+    overflow-x: clip;
+  }
+
+  .app-shell.spg-compact .mobile-bottom-nav {
+    padding: 3px 4px calc(3px + env(safe-area-inset-bottom, 0px));
+  }
+
+  .app-shell.spg-compact .bottom-nav-btn {
+    min-height: 44px;
+    font-size: 10px;
+    gap: 2px;
+    padding: 3px 2px;
+  }
+
+  .app-shell.spg-compact .card {
+    padding: 10px 11px;
+    border-radius: 12px;
+  }
+
+  .app-shell.spg-compact .card-tint {
+    padding: 8px 10px;
+    border-radius: 10px;
+  }
+
+  .app-shell.spg-compact .sku-item-card,
+  .app-shell.spg-compact .branch-card {
+    padding: 10px;
+    gap: 8px;
+    border-radius: 10px;
+  }
+
+  .app-shell.spg-compact .banner {
+    padding: 8px 10px;
+    gap: 8px;
+    font-size: 12px;
+  }
+
+  .app-shell.spg-compact .grid-kpi,
+  .app-shell.spg-compact .grid-2,
+  .app-shell.spg-compact .grid-3,
+  .app-shell.spg-compact .branch-grid {
+    grid-template-columns: 1fr !important;
+    gap: 8px;
+  }
+
+  .app-shell.spg-compact .field-group {
+    gap: 3px;
+  }
+
+  .app-shell.spg-compact .field-label {
+    font-size: 11.5px;
+    line-height: 1.25;
+  }
+
+  .app-shell.spg-compact .input,
+  .app-shell.spg-compact .select,
+  .app-shell.spg-compact .textarea {
+    min-height: 36px;
+    padding: 6px 9px;
+    font-size: 14px;
+    border-radius: 8px;
+  }
+
+  .app-shell.spg-compact .textarea {
+    min-height: 60px;
+  }
+
+  .app-shell.spg-compact .btn {
+    min-height: 36px;
+    padding: 6px 10px;
+    font-size: 12.5px;
+    gap: 5px;
+    border-radius: 8px;
+  }
+
+  .app-shell.spg-compact .btn-sm {
+    min-height: 32px;
+    padding: 4px 8px;
+    font-size: 11.5px;
+  }
+
+  .app-shell.spg-compact .btn-icon {
+    min-width: 36px;
+    min-height: 36px;
+    padding: 6px;
+  }
+
+  .app-shell.spg-compact .chip-row {
+    gap: 5px;
+  }
+
+  .app-shell.spg-compact .chip-btn {
+    min-height: 30px;
+    padding: 4px 9px;
+    font-size: 11.5px;
+    gap: 4px;
+  }
+
+  .app-shell.spg-compact .badge {
+    font-size: 10px;
+    padding: 2px 7px;
+    gap: 4px;
+  }
+
+  .app-shell.spg-compact .row-between {
+    gap: 6px;
+  }
+
+  .app-shell.spg-compact .row-gap {
+    gap: 6px;
+  }
+
+  .app-shell.spg-compact .empty-state {
+    padding: 16px 12px;
+    font-size: 12.5px;
+  }
+
+  /* Compact QR camera box (260px - 280px max square) */
+  .app-shell.spg-compact .qr-scanner-frame {
+    max-width: 260px;
+    border-radius: 14px;
+  }
+
+  .app-shell.spg-compact .scanner-input-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .app-shell.spg-compact .scanner-input-wrap {
+    width: 100%;
+    min-width: 0 !important;
+  }
+
+  .app-shell.spg-compact .scanner-action-row {
+    width: 100%;
+    justify-content: flex-start;
+  }
+
+  .app-shell.spg-compact .scanner-action-row .scanner-cam-btn {
+    flex: 1;
+  }
+
+  /* Compact Quick Scan Sales Form */
+  .app-shell.spg-compact .quick-scan-panel {
+    gap: 8px !important;
+  }
+
+  .app-shell.spg-compact .quick-scan-readout {
+    padding: 6px 9px !important;
+    min-height: 36px !important;
+  }
+
+  .app-shell.spg-compact .quick-scan-form-card {
+    gap: 8px !important;
+  }
+
+  .app-shell.spg-compact .quick-scan-qty-btn {
+    min-width: 38px;
+    min-height: 36px;
+  }
+
+  .app-shell.spg-compact .quick-scan-qty-input {
+    min-height: 36px;
+    font-size: 15px;
+  }
+
+  .app-shell.spg-compact .quick-scan-price-input {
+    min-height: 36px;
+  }
+
+  .app-shell.spg-compact .quick-scan-chip-btn {
+    min-height: 32px;
+    padding: 4px 10px;
+    font-size: 11.5px;
+  }
+
+  .app-shell.spg-compact .quick-scan-summary-bar {
+    padding: 8px 10px !important;
+    gap: 8px !important;
+    flex-direction: column;
+    align-items: stretch !important;
+  }
+
+  .app-shell.spg-compact .quick-scan-summary-bar > div:first-child {
+    flex: none !important;
+  }
+
+  .app-shell.spg-compact .quick-scan-subtotal {
+    font-size: 11.5px;
+  }
+
+  .app-shell.spg-compact .quick-scan-netto {
+    font-size: 17px;
+  }
+
+  .app-shell.spg-compact .quick-scan-actions {
+    width: 100%;
+    display: grid !important;
+    grid-template-columns: auto 1fr;
+    gap: 6px !important;
+  }
+
+  .app-shell.spg-compact .quick-scan-action-btn {
+    min-height: 38px;
+    font-size: 12.5px;
+    padding: 6px 10px;
+    white-space: nowrap;
+  }
+
+  /* Compact History List & Sticky-header controlled table scroll */
+  .app-shell.spg-compact .spg-mobile-list {
+    display: flex;
+  }
+
+  .app-shell.spg-compact .spg-desktop-table {
+    display: none;
+  }
+
+  .app-shell.spg-compact .table-wrap {
+    max-width: 100%;
+    overflow-x: auto;
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .app-shell.spg-compact .data-table {
+    font-size: 11.5px;
+  }
+
+  .app-shell.spg-compact .data-table thead th {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    padding: 6px 7px;
+    font-size: 11px;
+    background: var(--bg-subtle);
+  }
+
+  .app-shell.spg-compact .data-table tbody td {
+    padding: 6px 7px;
+  }
+
+  /* Compact Modal inside SPG mobile view */
+  .app-shell.spg-compact .modal-backdrop {
+    padding: 10px;
+  }
+
+  .app-shell.spg-compact .modal-header,
+  .app-shell.spg-compact .modal-body,
+  .app-shell.spg-compact .modal-footer {
+    padding: 10px 12px;
+  }
+}
+
+/* Guard iOS Safari auto-zoom on focused inputs while keeping 14px elsewhere */
+@supports (-webkit-touch-callout: none) {
+  @media (max-width: 768px) {
+    .app-shell.spg-compact .input,
+    .app-shell.spg-compact .select,
+    .app-shell.spg-compact .textarea {
+      font-size: 16px;
+    }
+  }
+}
+

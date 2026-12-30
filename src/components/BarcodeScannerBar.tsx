@@ -298,14 +298,14 @@ export function BarcodeScannerBar({
       )}
 
       {/* Compact Manual / USB-HID Scan Input Row (always below QR box) */}
-      <div className="row-between" style={{ gap: 6, flexWrap: "wrap" }}>
-        <div className="row-gap" style={{ gap: 6, flex: 1, minWidth: 200 }}>
-          <ScanBarcode size={16} color="var(--emerald)" />
+      <div className="row-between scanner-input-row" style={{ gap: 6, flexWrap: "wrap" }}>
+        <div className="row-gap scanner-input-wrap" style={{ gap: 6, flex: 1, minWidth: 0 }}>
+          <ScanBarcode size={16} color="var(--emerald)" style={{ flexShrink: 0 }} />
           <input
             ref={hidInputRef}
             type="text"
-            className="input"
-            style={{ minHeight: compact ? 36 : 40, flex: 1 }}
+            className="input scanner-text-input"
+            style={{ minHeight: compact ? 36 : 40, flex: 1, minWidth: 0 }}
             value={hidValue}
             onChange={(e) => setHidValue(e.target.value)}
             onKeyDown={handleHidKeyDown}
@@ -314,7 +314,7 @@ export function BarcodeScannerBar({
           />
           <button
             type="button"
-            className="btn btn-sm btn-primary"
+            className="btn btn-sm btn-primary scanner-enter-btn"
             style={{ minHeight: compact ? 36 : 40 }}
             onClick={() => {
               if (hidValue.trim()) {
@@ -327,11 +327,11 @@ export function BarcodeScannerBar({
           </button>
         </div>
 
-        <div className="row-gap" style={{ gap: 6 }}>
+        <div className="row-gap scanner-action-row" style={{ gap: 6 }}>
           {!cameraOpen && (
             <button
               type="button"
-              className="btn btn-sm btn-indigo"
+              className="btn btn-sm btn-indigo scanner-cam-btn"
               style={{ minHeight: compact ? 36 : 40 }}
               onClick={handleOpenCameraClick}
             >
@@ -342,7 +342,7 @@ export function BarcodeScannerBar({
           {onUndo && (
             <button
               type="button"
-              className="btn btn-sm"
+              className="btn btn-sm scanner-undo-btn"
               style={{ minHeight: compact ? 36 : 40 }}
               disabled={!canUndo}
               onClick={onUndo}

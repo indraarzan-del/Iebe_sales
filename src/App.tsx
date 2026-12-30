@@ -302,6 +302,12 @@ function AuthenticatedWorkspace({
     ];
   }, [session, previewMode]);
 
+  const isSpgView = Boolean(
+    session &&
+      (session.role === "SPG" ||
+        (session.role === "OWNER" && previewMode === "SPG"))
+  );
+
   useEffect(() => {
     if (navItems.length > 0 && !navItems.some((item) => item.id === activeTab)) {
       setActiveTab(navItems[0].id);
@@ -381,7 +387,10 @@ function AuthenticatedWorkspace({
   };
 
   return (
-    <div className="app-shell">
+    <div
+      className={`app-shell${isSpgView ? " spg-compact" : ""}`}
+      data-role={session.role}
+    >
       {/* Desktop Sidebar */}
       <aside className="app-sidebar">
         <div className="sidebar-brand">
