@@ -32,6 +32,7 @@ import { SettingsModal } from "./components/SettingsModal";
 import { StockMovementModal, type StockModalConfig } from "./components/StockMovementModal";
 import { StoreManagementModal } from "./components/StoreManagementModal";
 import { SyncStatusBadge, SyncStatusBanner } from "./components/SyncStatusBanner";
+import { SpgMobileShell } from "./components/spg/SpgMobileShell";
 import { FIREBASE_CONFIG, firebaseAuth, googleProvider } from "./firebase/config";
 import { AnalyticsPage } from "./pages/AnalyticsPage";
 import { ArticlesPage } from "./pages/ArticlesPage";
@@ -445,6 +446,35 @@ function AuthenticatedWorkspace({
   }
 
   const ownerUid = session.workspaceOwnerUid;
+
+  // Routing khusus antarmuka Mobile-First SPG (tanpa sidebar/menu Admin/Gudang)
+  if (session.role === "SPG") {
+    return (
+      <SpgMobileShell
+        ownerUid={ownerUid}
+        userEmail={session.userEmail || user.email || ""}
+        displayName={user.displayName || profile?.displayName || session.userEmail || ""}
+        stores={stores}
+        articles={articles}
+        dailySales={dailySales}
+        opnames={opnames}
+        syncState={syncState}
+        syncError={syncError}
+        theme={theme}
+        onToggleTheme={onToggleTheme}
+        onRetrySync={() => setRetryCounter((c) => c + 1)}
+        onSignOut={onSignOut}
+        onArticleAdded={(art) => {
+          setArticles((prev) => [art, ...prev.filter((a) => a.id !== art.id)]);
+        }}
+        onOpnameAdded={(rec) => {
+          setOpnames((prev) => [rec, ...prev.filter((o) => o.id !== rec.id)]);
+        }}
+        onNotify={notify}
+        toasts={toasts}
+      />
+    );
+  }
 
   const handleQuickSale = (store: StoreOutlet) => {
     setPreselectedStoreId(store.id);
