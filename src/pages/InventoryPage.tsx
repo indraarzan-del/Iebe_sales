@@ -1,9 +1,12 @@
 import {
   ClipboardCheck,
   Download,
+  Edit3,
   FileSpreadsheet,
   Package,
+  RotateCcw,
   Search,
+  Sparkles,
   Trash2,
   Warehouse,
   X,
@@ -25,6 +28,15 @@ import {
   saveOpnameAdjustment,
   type InventorySyncMode,
 } from "../services/inventoryRepository";
+import {
+  deleteArticle,
+  loadCachedArticles,
+  saveArticle,
+} from "../services/articleRepository";
+import {
+  enqueuePendingSpgArticle,
+  removePendingSpgArticleByCode,
+} from "../services/spgArticleQueue";
 import { BarcodeScannerBar } from "../components/BarcodeScannerBar";
 import {
   computeInventorySizeMatrix,
@@ -35,7 +47,7 @@ import {
   type InventorySizeMatrixRow,
 } from "../utils/inventory";
 import { formatDateDisplay, formatNumber, todayDateKey } from "../utils/formatters";
-import { parseSkuCode } from "../utils/skuParser";
+import { findArticleForSku, mapSkuCategoryCode, mapSkuColorCode, parseSkuCode } from "../utils/skuParser";
 
 interface InventoryPageProps {
   ownerUid: string;
@@ -46,6 +58,7 @@ interface InventoryPageProps {
   opnames: InventoryOpnameRecord[];
   opnameSyncMode: InventorySyncMode;
   opnameSyncDetail: string;
+  onArticleChanged?: (article: ArticleMaster, removed?: boolean) => void;
   onNotify: (msg: string, kind?: "success" | "error") => void;
 }
 
@@ -58,6 +71,7 @@ export function InventoryPage({
   opnames,
   opnameSyncMode,
   opnameSyncDetail,
+  onArticleChanged,
   onNotify,
 }: InventoryPageProps) {
   const canOpname = role === "OWNER" || role === "SPV" || role === "GUDANG";
@@ -80,8 +94,20 @@ export function InventoryPage({
   const [opActualQty, setOpActualQty] = useState("0");
   const [opReason, setOpReason] = useState("");
   const [opBusy, setOpBusy] = useState(false);
-  const [scanHistory, setScanHistory] = useState<Array<{ prevSearch: string; sku: string }>>([]);
+  const [scanHistory, setScanHistory] = useState<Array<{ prevSearch: string; sku: string; createdArticle?: ArticleMaster }>>([]);
   const [lastScanLabel, setLastScanLabel] = useState("");
+  const [autoAddedNotice, setAutoAddedNotice] = useState<{
+    article: ArticleMaster;
+    queuedLocally: boolean;
+    prevSearch: string;
+  } | null>(null);
+  const [quickEditOpen, setQuickEditOpen] = useState(false);
+  const [qeName, setQeName] = useState("");
+  const [qeCatCode, setQeCatCode] = useState("");
+  const [qeCatName, setQeCatName] = useState("");
+  const [qeColorName, setQeColorName] = useState("");
+  const [qePrice, setQePrice] = useState("0");
+  const [qeSaving, setQeSaving] = useState(false);
 
   const matrix = useMemo(
     () =>
@@ -198,15 +224,108 @@ export function InventoryPage({
     onNotify("Catatan Stock Opname dihapus.", "success");
   };
 
-  const handleInventoryScan = (rawCode: string) => {
+  const handleInventoryScan = async (rawCode: string) => {
     const parsed = parseSkuCode(rawCode);
     const searchToken = parsed.articleCode || rawCode;
-    setScanHistory((prev) => [{ prevSearch: searchText, sku: rawCode }, ...prev.slice(0, 19)]);
+    const prevSearch = searchText;
     setSearchText(searchToken);
     const catTxt = parsed.categoryName ? ` · ${parsed.categoryName}` : "";
     const colTxt = parsed.colorName ? ` · ${parsed.colorName}` : "";
     const szTxt = parsed.size ? ` · ${parsed.size}` : "";
     setLastScanLabel(`${rawCode}${catTxt}${colTxt}${szTxt}`);
+
+    // Check both live state and local cache to avoid duplicate auto-create on rapid scans
+    const existingPool = [...articles, ...loadCachedArticles(ownerUid)];
+    const knownArticle = findArticleForSku(rawCode, existingPool);
+    let createdArticle: ArticleMaster | undefined;
+
+    if (!knownArticle && rawCode.trim().length >= 4 && parsed.articleCode) {
+      const catCode = parsed.categoryCode || (rawCode.length >= 3 ? rawCode.slice(1, 3).toUpperCase() : "");
+      const catInfo = mapSkuCategoryCode(catCode);
+      const colInfo = mapSkuColorCode(parsed.colorCode);
+      const resolvedCatName = parsed.categoryName || catInfo.name || catCode;
+      const resolvedColorName = parsed.colorName || colInfo.name || parsed.colorCode;
+      const resolvedSize = parsed.size || "L";
+      const namaBarang = resolvedCatName || parsed.articleCode;
+
+      try {
+        const res = await saveArticle(ownerUid, role === "OWNER", {
+          articleCode: parsed.articleCode,
+          namaBarang,
+          categoryCode: catCode,
+          categoryName: resolvedCatName,
+          colorCode: parsed.colorCode,
+          colorName: resolvedColorName,
+          hargaDefault: 0,
+          sizes: [resolvedSize],
+          archived: false,
+          needsReview: true,
+          source: "inventory_scan_auto",
+        });
+        createdArticle = res.article;
+        const queuedLocally = res.mode !== "FIRESTORE";
+        if (queuedLocally) {
+          enqueuePendingSpgArticle(ownerUid, {
+            rawSku: rawCode,
+            articleCode: parsed.articleCode,
+            categoryCode: catCode,
+            categoryName: resolvedCatName,
+            colorCode: parsed.colorCode,
+            colorName: resolvedColorName,
+            namaBarang,
+            hargaDefault: 0,
+            size: resolvedSize,
+            source: "inventory_scan_auto",
+            needsReview: true,
+          });
+        }
+        onArticleChanged?.(res.article, false);
+        setAutoAddedNotice({ article: res.article, queuedLocally, prevSearch });
+        onNotify(
+          queuedLocally
+            ? "Artikel baru ditambahkan ke antrean lokal (menunggu sinkronisasi)."
+            : "Artikel baru ditambahkan ke database",
+          "success"
+        );
+      } catch {
+        // Fallback: never fail inventory scan / opname if rules reject write
+        enqueuePendingSpgArticle(ownerUid, {
+          rawSku: rawCode,
+          articleCode: parsed.articleCode,
+          categoryCode: catCode,
+          categoryName: resolvedCatName,
+          colorCode: parsed.colorCode,
+          colorName: resolvedColorName,
+          namaBarang,
+          hargaDefault: 0,
+          size: resolvedSize,
+          source: "inventory_scan_auto",
+          needsReview: true,
+        });
+        const localOnlyArticle: ArticleMaster = {
+          id: `art_${parsed.articleCode}${parsed.colorCode ? `_${parsed.colorCode}` : ""}`,
+          userId: ownerUid,
+          articleCode: parsed.articleCode,
+          namaBarang,
+          categoryCode: catCode,
+          categoryName: resolvedCatName,
+          colorCode: parsed.colorCode,
+          colorName: resolvedColorName,
+          hargaDefault: 0,
+          sizes: [resolvedSize],
+          archived: false,
+          needsReview: true,
+          source: "inventory_scan_auto",
+          createdAtMs: Date.now(),
+          updatedAtMs: Date.now(),
+        };
+        createdArticle = localOnlyArticle;
+        setAutoAddedNotice({ article: localOnlyArticle, queuedLocally: true, prevSearch });
+        onNotify("Artikel baru disimpan ke antrean lokal (izin Firestore terbatas).", "success");
+      }
+    }
+
+    setScanHistory((prev) => [{ prevSearch, sku: rawCode, createdArticle }, ...prev.slice(0, 19)]);
 
     // If user can opname, prefill Opname modal when exact row matches
     const matchedRow = activeRowsSource.find(
@@ -227,20 +346,78 @@ export function InventoryPage({
       setOpReason("Scan barcode inventori");
       setOpnameOpen(true);
       onNotify(`Ditemukan ${matchedRow.articleCode} (${targetSz}) · Sistem: ${sysQty} pcs`, "success");
-    } else {
+    } else if (!createdArticle) {
       onNotify(`Filter otomatis ke ${searchToken}${catTxt}`, "success");
     }
   };
 
-  const handleUndoInventoryScan = () => {
-    setScanHistory((prev) => {
-      if (prev.length === 0) return prev;
-      const [latest, ...rest] = prev;
-      setSearchText(latest.prevSearch);
-      setLastScanLabel("");
+  const undoCreatedArticle = async (art: ArticleMaster) => {
+    removePendingSpgArticleByCode(ownerUid, art.articleCode, art.colorCode);
+    await deleteArticle(ownerUid, art.id);
+    onArticleChanged?.(art, true);
+  };
+
+  const handleUndoInventoryScan = async () => {
+    if (scanHistory.length === 0) return;
+    const [latest, ...rest] = scanHistory;
+    setScanHistory(rest);
+    setSearchText(latest.prevSearch);
+    setLastScanLabel("");
+    if (latest.createdArticle) {
+      await undoCreatedArticle(latest.createdArticle);
+      setAutoAddedNotice(null);
+      onNotify(`Undo scan & hapus artikel baru ${latest.createdArticle.articleCode}`, "success");
+    } else {
       onNotify(`Undo scan ${latest.sku}`, "success");
-      return rest;
-    });
+    }
+  };
+
+  const openQuickEditAutoArticle = (art: ArticleMaster) => {
+    setQeName(art.namaBarang);
+    setQeCatCode(art.categoryCode);
+    setQeCatName(art.categoryName);
+    setQeColorName(art.colorName);
+    setQePrice(String(art.hargaDefault || 0));
+    setQuickEditOpen(true);
+  };
+
+  const handleSaveQuickEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!autoAddedNotice) return;
+    const art = autoAddedNotice.article;
+    setQeSaving(true);
+    try {
+      const cleanCatCode = qeCatCode.trim().toUpperCase();
+      const catInfo = mapSkuCategoryCode(cleanCatCode);
+      const res = await saveArticle(ownerUid, role === "OWNER", {
+        existingId: art.id,
+        articleCode: art.articleCode,
+        namaBarang: qeName.trim() || qeCatName.trim() || art.articleCode,
+        categoryCode: cleanCatCode,
+        categoryName: qeCatName.trim() || catInfo.name || cleanCatCode,
+        colorCode: art.colorCode,
+        colorName: qeColorName.trim() || art.colorName,
+        hargaDefault: Math.max(0, Math.round(Number(qePrice) || 0)),
+        sizes: art.sizes.length > 0 ? art.sizes : ["L"],
+        archived: false,
+        needsReview: false,
+        source: art.source,
+      });
+      if (res.mode === "FIRESTORE") {
+        removePendingSpgArticleByCode(ownerUid, art.articleCode, art.colorCode);
+      }
+      onArticleChanged?.(res.article, false);
+      setQuickEditOpen(false);
+      setAutoAddedNotice(null);
+      onNotify(
+        res.mode === "FIRESTORE"
+          ? `Artikel ${res.article.articleCode} dilengkapi & disimpan.`
+          : `Artikel ${res.article.articleCode} diperbarui di cache lokal.`,
+        "success"
+      );
+    } finally {
+      setQeSaving(false);
+    }
   };
 
   const scopeLabel = tab === "HO" ? "gudang_ho" : "stok_toko";
@@ -341,12 +518,69 @@ export function InventoryPage({
 
       {/* Scanner Bar (USB/Bluetooth HID + Kamera HP/Web) */}
       <BarcodeScannerBar
-        onScan={handleInventoryScan}
-        onUndo={handleUndoInventoryScan}
+        onScan={(code) => {
+          void handleInventoryScan(code);
+        }}
+        onUndo={() => {
+          void handleUndoInventoryScan();
+        }}
         canUndo={scanHistory.length > 0}
         lastScanLabel={lastScanLabel}
         placeholder="Scan barcode SKU untuk filter / buka Stock Opname..."
       />
+
+      {autoAddedNotice && (
+        <div className="banner banner-amber" style={{ fontSize: 12.5, gap: 10, flexWrap: "wrap" }}>
+          <div style={{ flex: 1, minWidth: 200 }}>
+            <div className="row-gap" style={{ gap: 6, flexWrap: "wrap" }}>
+              <Sparkles size={14} />
+              <strong>Artikel baru ditambahkan ke database</strong>
+              <span className="badge badge-amber">Perlu Review</span>
+              {autoAddedNotice.queuedLocally && (
+                <span className="badge badge-neutral">Antrean Lokal</span>
+              )}
+            </div>
+            <div className="muted" style={{ fontSize: 11.5, marginTop: 2 }}>
+              <strong>{autoAddedNotice.article.articleCode}</strong>
+              {autoAddedNotice.article.categoryName ? ` · ${autoAddedNotice.article.categoryName}` : ""}
+              {autoAddedNotice.article.colorName ? ` · ${autoAddedNotice.article.colorName}` : ""}
+              {autoAddedNotice.article.sizes[0] ? ` · ${autoAddedNotice.article.sizes[0]}` : ""}
+              {" · Harga: Rp 0"}
+            </div>
+          </div>
+          <div className="row-gap" style={{ gap: 6 }}>
+            <button
+              type="button"
+              className="btn btn-sm btn-primary"
+              onClick={() => openQuickEditAutoArticle(autoAddedNotice.article)}
+            >
+              <Edit3 size={13} />
+              Edit Cepat
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm btn-soft-danger"
+              onClick={async () => {
+                await undoCreatedArticle(autoAddedNotice.article);
+                setSearchText(autoAddedNotice.prevSearch);
+                setAutoAddedNotice(null);
+                onNotify("Penambahan artikel baru dibatalkan.", "success");
+              }}
+            >
+              <RotateCcw size={13} />
+              Undo
+            </button>
+            <button
+              type="button"
+              className="btn-icon"
+              aria-label="Tutup notifikasi"
+              onClick={() => setAutoAddedNotice(null)}
+            >
+              <X size={14} />
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* KPI Cards */}
       <div className="grid-kpi">
@@ -742,6 +976,93 @@ export function InventoryPage({
                 <button type="button" className="btn" onClick={() => setOpnameOpen(false)}>Batal</button>
                 <button type="submit" className="btn btn-primary" disabled={opBusy}>
                   {opBusy ? "Menyimpan..." : "Simpan Opname"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Quick Edit Modal for Auto-Added Article */}
+      {quickEditOpen && autoAddedNotice && (
+        <div className="modal-backdrop">
+          <div className="modal-card" style={{ maxWidth: 460 }}>
+            <div className="modal-header">
+              <strong>Edit Cepat · {autoAddedNotice.article.articleCode}</strong>
+              <button
+                type="button"
+                className="btn-icon"
+                onClick={() => setQuickEditOpen(false)}
+                aria-label="Tutup"
+              >
+                <X size={16} />
+              </button>
+            </div>
+            <form onSubmit={handleSaveQuickEdit}>
+              <div className="modal-body">
+                <div className="field-group">
+                  <label className="field-label">Nama Barang</label>
+                  <input
+                    type="text"
+                    className="input"
+                    value={qeName}
+                    onChange={(e) => setQeName(e.target.value)}
+                    required
+                  />
+                </div>
+                <div className="grid-2">
+                  <div className="field-group">
+                    <label className="field-label">Kode Kategori</label>
+                    <input
+                      type="text"
+                      className="input"
+                      value={qeCatCode}
+                      onChange={(e) => {
+                        const up = e.target.value.toUpperCase();
+                        setQeCatCode(up);
+                        const info = mapSkuCategoryCode(up);
+                        if (info.known) setQeCatName(info.name);
+                      }}
+                    />
+                  </div>
+                  <div className="field-group">
+                    <label className="field-label">Nama Kategori</label>
+                    <input
+                      type="text"
+                      className="input"
+                      value={qeCatName}
+                      onChange={(e) => setQeCatName(e.target.value)}
+                    />
+                  </div>
+                </div>
+                <div className="grid-2">
+                  <div className="field-group">
+                    <label className="field-label">Warna</label>
+                    <input
+                      type="text"
+                      className="input"
+                      value={qeColorName}
+                      onChange={(e) => setQeColorName(e.target.value)}
+                    />
+                  </div>
+                  <div className="field-group">
+                    <label className="field-label">Harga Default (Rp)</label>
+                    <input
+                      type="number"
+                      min={0}
+                      className="input tabular"
+                      value={qePrice}
+                      onChange={(e) => setQePrice(e.target.value)}
+                    />
+                  </div>
+                </div>
+              </div>
+              <div className="modal-footer">
+                <button type="button" className="btn" onClick={() => setQuickEditOpen(false)}>
+                  Batal
+                </button>
+                <button type="submit" className="btn btn-primary" disabled={qeSaving}>
+                  {qeSaving ? "Menyimpan..." : "Simpan & Tandai Selesai"}
                 </button>
               </div>
             </form>

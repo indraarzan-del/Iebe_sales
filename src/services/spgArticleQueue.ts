@@ -1,4 +1,4 @@
-import type { ArticleMaster } from "../types/models";
+import type { ArticleMaster, ArticleSource } from "../types/models";
 import { normalizeSizeList, parseSkuCode } from "../utils/skuParser";
 import { saveArticle } from "./articleRepository";
 
@@ -13,6 +13,8 @@ export interface PendingSpgArticle {
   namaBarang: string;
   hargaDefault: number;
   size: string;
+  source?: ArticleSource;
+  needsReview?: boolean;
   queuedAtMs: number;
 }
 
@@ -65,6 +67,24 @@ export function enqueuePendingSpgArticle(
 
 export function removePendingSpgArticle(ownerUid: string, id: string): PendingSpgArticle[] {
   const next = loadPendingSpgArticles(ownerUid).filter((x) => x.id !== id);
+  saveQueue(ownerUid, next);
+  return next;
+}
+
+export function removePendingSpgArticleByCode(
+  ownerUid: string,
+  articleCode: string,
+  colorCode = ""
+): PendingSpgArticle[] {
+  const normArt = articleCode.trim().toUpperCase();
+  const normCol = colorCode.trim().toUpperCase();
+  const next = loadPendingSpgArticles(ownerUid).filter(
+    (x) =>
+      !(
+        x.articleCode.toUpperCase() === normArt &&
+        (!normCol || x.colorCode.toUpperCase() === normCol)
+      )
+  );
   saveQueue(ownerUid, next);
   return next;
 }
@@ -150,7 +170,7 @@ export async function flushPendingSpgQueue(
   const failed: PendingSpgArticle[] = [];
   for (const q of queue) {
     try {
-      await saveArticle(ownerUid, isOwner, {
+      const res = await saveArticle(ownerUid, isOwner, {
         articleCode: q.articleCode,
         namaBarang: q.namaBarang,
         categoryCode: q.categoryCode,
@@ -159,9 +179,14 @@ export async function flushPendingSpgQueue(
         colorName: q.colorName,
         hargaDefault: q.hargaDefault,
         sizes: normalizeSizeList([q.size]),
-        source: "AUTO_SKU",
+        needsReview: q.needsReview ?? false,
+        source: q.source ?? "AUTO_SKU",
       });
-      synced += 1;
+      if (res.mode === "FIRESTORE") {
+        synced += 1;
+      } else {
+        failed.push(q);
+      }
     } catch {
       failed.push(q);
     }

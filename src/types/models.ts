@@ -211,7 +211,7 @@ export interface DiscountScheme {
   updatedByEmail: string;
 }
 
-export type ArticleSource = "MANUAL" | "IMPORT" | "AUTO_SKU";
+export type ArticleSource = "MANUAL" | "IMPORT" | "AUTO_SKU" | "inventory_scan_auto";
 
 export interface ArticleMaster {
   id: string;
@@ -226,6 +226,7 @@ export interface ArticleMaster {
   hargaModal?: number;
   sizes: string[];
   archived: boolean;
+  needsReview?: boolean;
   source: ArticleSource;
   updatedByEmail?: string;
   createdAtMs: number;

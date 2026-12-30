@@ -23,6 +23,7 @@ import {
   setArticleArchived,
   type ArticleSyncMode,
 } from "../services/articleRepository";
+import { flushPendingSpgQueue, loadPendingSpgArticles } from "../services/spgArticleQueue";
 import {
   downloadArticlesCsv,
   downloadArticlesExcel,
@@ -62,7 +63,11 @@ export function ArticlesPage({
   const [search, setSearch] = useState("");
   const [catFilter, setCatFilter] = useState("ALL");
   const [colorFilter, setColorFilter] = useState("ALL");
-  const [statusFilter, setStatusFilter] = useState<"ACTIVE" | "ARCHIVED" | "ALL">("ACTIVE");
+  const [statusFilter, setStatusFilter] = useState<"ACTIVE" | "NEEDS_REVIEW" | "ARCHIVED" | "ALL">("ACTIVE");
+  const [pendingQueueCount, setPendingQueueCount] = useState(
+    () => loadPendingSpgArticles(ownerUid).length
+  );
+  const [syncingQueue, setSyncingQueue] = useState(false);
 
   // Form Modal
   const [formOpen, setFormOpen] = useState(false);
@@ -111,6 +116,7 @@ export function ArticlesPage({
     const q = search.trim().toLowerCase();
     return articles.filter((a) => {
       if (statusFilter === "ACTIVE" && a.archived) return false;
+      if (statusFilter === "NEEDS_REVIEW" && (a.archived || !a.needsReview)) return false;
       if (statusFilter === "ARCHIVED" && !a.archived) return false;
       if (catFilter !== "ALL" && a.categoryCode !== catFilter) return false;
       if (colorFilter !== "ALL" && a.colorCode !== colorFilter) return false;
@@ -129,6 +135,7 @@ export function ArticlesPage({
   const stats = useMemo(
     () => ({
       active: articles.filter((a) => !a.archived).length,
+      needsReview: articles.filter((a) => !a.archived && a.needsReview).length,
       archived: articles.filter((a) => a.archived).length,
       cats: new Set(articles.map((a) => a.categoryCode).filter(Boolean)).size,
       colors: new Set(articles.map((a) => a.colorCode).filter(Boolean)).size,
@@ -230,6 +237,7 @@ export function ArticlesPage({
             : undefined,
         sizes: sizes.length > 0 ? sizes : [...GARMENT_SIZES],
         archived: editing?.archived ?? false,
+        needsReview: false,
         source: editing ? editing.source : "MANUAL",
       });
       setFormOpen(false);
@@ -446,6 +454,40 @@ export function ArticlesPage({
         </div>
       </div>
 
+      {pendingQueueCount > 0 && canEdit && (
+        <div className="banner banner-amber" style={{ fontSize: 12.5 }}>
+          <div>
+            <strong>{pendingQueueCount} artikel dari antrean lokal menunggu sinkronisasi ke Firestore.</strong>
+            <div className="muted">
+              Klik sinkronkan setelah koneksi stabil atau rules sudah diperbarui.
+            </div>
+          </div>
+          <button
+            type="button"
+            className="btn btn-sm btn-primary"
+            disabled={syncingQueue}
+            onClick={async () => {
+              setSyncingQueue(true);
+              try {
+                const res = await flushPendingSpgQueue(ownerUid, isOwner);
+                setPendingQueueCount(res.remaining);
+                onNotify(
+                  res.synced > 0
+                    ? `${res.synced} artikel antrean disinkronkan ke Firestore.`
+                    : "Belum bisa sinkron ke Firestore (cek rules / koneksi).",
+                  res.synced > 0 ? "success" : "error"
+                );
+              } finally {
+                setSyncingQueue(false);
+              }
+            }}
+          >
+            <Database size={13} />
+            {syncingQueue ? "Menyinkronkan..." : "Sinkronkan Antrean"}
+          </button>
+        </div>
+      )}
+
       {/* Search & Filters */}
       <div className="card">
         <div className="grid-3">
@@ -501,9 +543,10 @@ export function ArticlesPage({
               <select
                 className="select"
                 value={statusFilter}
-                onChange={(e) => setStatusFilter(e.target.value as "ACTIVE" | "ARCHIVED" | "ALL")}
+                onChange={(e) => setStatusFilter(e.target.value as "ACTIVE" | "NEEDS_REVIEW" | "ARCHIVED" | "ALL")}
               >
                 <option value="ACTIVE">Aktif</option>
+                <option value="NEEDS_REVIEW">Perlu Review ({stats.needsReview})</option>
                 <option value="ARCHIVED">Arsip</option>
                 <option value="ALL">Semua</option>
               </select>
@@ -572,7 +615,14 @@ export function ArticlesPage({
                       </td>
                     )}
                     <td className="c">
-                      <span className="badge badge-neutral">{a.source}</span>
+                      <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 4 }}>
+                        <span className={`badge ${a.source === "inventory_scan_auto" ? "badge-indigo" : "badge-neutral"}`}>
+                          {a.source === "inventory_scan_auto" ? "Scan Inventori" : a.source}
+                        </span>
+                        {a.needsReview && (
+                          <span className="badge badge-amber">Perlu Review</span>
+                        )}
+                      </div>
                     </td>
                     <td className="r">
                       {canEdit && (

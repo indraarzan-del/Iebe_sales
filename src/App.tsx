@@ -590,6 +590,13 @@ function AuthenticatedWorkspace({
               opnames={opnames}
               opnameSyncMode={opnameSyncMode}
               opnameSyncDetail={opnameSyncDetail}
+              onArticleChanged={(art, removed) => {
+                setArticles((prev) =>
+                  removed
+                    ? prev.filter((a) => a.id !== art.id)
+                    : [art, ...prev.filter((a) => a.id !== art.id)]
+                );
+              }}
               onNotify={notify}
             />
           )}

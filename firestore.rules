@@ -437,7 +437,8 @@ service cloud.firestore {
              (!('hargaModal' in data) || (data.hargaModal is int && data.hargaModal >= 0 && data.hargaModal <= 100000000000)) &&
              (!('sizes' in data) || (data.sizes is list && data.sizes.size() <= 16)) &&
              (!('archived' in data) || data.archived is bool) &&
-             (!('source' in data) || data.source in ['MANUAL', 'IMPORT', 'AUTO_SKU']) &&
+             (!('needsReview' in data) || data.needsReview is bool) &&
+             (!('source' in data) || data.source in ['MANUAL', 'IMPORT', 'AUTO_SKU', 'inventory_scan_auto']) &&
              (!('updatedByEmail' in data) || (data.updatedByEmail is string && data.updatedByEmail.size() <= 120));
     }
 
@@ -743,7 +744,7 @@ service cloud.firestore {
                          incoming().keys().hasOnly([
                            'userId', 'articleCode', 'namaBarang', 'categoryCode', 'categoryName',
                            'colorCode', 'colorName', 'hargaDefault', 'hargaModal', 'sizes',
-                           'archived', 'source', 'updatedByEmail', 'createdAt', 'updatedAt'
+                           'archived', 'needsReview', 'source', 'updatedByEmail', 'createdAt', 'updatedAt'
                          ]) &&
                          isValidTimestamp(incoming().createdAt) &&
                          isValidTimestamp(incoming().updatedAt) &&
@@ -762,7 +763,7 @@ service cloud.firestore {
                          incoming().diff(existing()).affectedKeys().hasOnly([
                            'articleCode', 'namaBarang', 'categoryCode', 'categoryName',
                            'colorCode', 'colorName', 'hargaDefault', 'hargaModal', 'sizes',
-                           'archived', 'source', 'updatedByEmail', 'updatedAt'
+                           'archived', 'needsReview', 'source', 'updatedByEmail', 'updatedAt'
                          ]);
 
         allow delete: if isValidId(articleId) && isOwner(userId);

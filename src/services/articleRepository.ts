@@ -33,6 +33,7 @@ export interface ArticleDraftInput {
   hargaModal?: number;
   sizes: string[];
   archived?: boolean;
+  needsReview?: boolean;
   source?: ArticleSource;
 }
 
@@ -100,9 +101,14 @@ function mapArticle(id: string, d: DocumentData): ArticleMaster {
   const colCode = String(d.colorCode || "").trim().toUpperCase();
   const colInfo = mapSkuColorCode(colCode);
 
-  const rawSource = String(d.source || "MANUAL").toUpperCase();
+  const rawSource = String(d.source || "MANUAL");
+  const rawSourceUpper = rawSource.toUpperCase();
   const source: ArticleSource =
-    rawSource === "IMPORT" || rawSource === "AUTO_SKU" ? rawSource : "MANUAL";
+    rawSourceUpper === "IMPORT" || rawSourceUpper === "AUTO_SKU"
+      ? (rawSourceUpper as ArticleSource)
+      : rawSourceUpper === "INVENTORY_SCAN_AUTO"
+      ? "inventory_scan_auto"
+      : "MANUAL";
 
   return {
     id,
@@ -120,6 +126,7 @@ function mapArticle(id: string, d: DocumentData): ArticleMaster {
         : undefined,
     sizes: normalizeSizeList(d.sizes),
     archived: Boolean(d.archived),
+    needsReview: Boolean(d.needsReview),
     source,
     updatedByEmail: d.updatedByEmail ? String(d.updatedByEmail) : undefined,
     createdAtMs: tsToMs(d.createdAt),
@@ -203,6 +210,10 @@ function buildArticleFields(
     updatedAt: serverTimestamp(),
   };
 
+  if (draft.needsReview !== undefined) {
+    payload.needsReview = Boolean(draft.needsReview);
+  }
+
   if (actorEmail) payload.updatedByEmail = actorEmail;
   if (isOwner && draft.hargaModal !== undefined && Number.isFinite(draft.hargaModal)) {
     payload.hargaModal = Math.max(0, Math.min(100_000_000_000, Math.round(draft.hargaModal)));
@@ -222,6 +233,7 @@ function buildArticleFields(
         : undefined,
     sizes,
     archived: Boolean(draft.archived),
+    needsReview: Boolean(draft.needsReview),
     source,
     payload,
   };
@@ -253,6 +265,7 @@ export async function saveArticle(
     hargaModal: built.hargaModal,
     sizes: built.sizes,
     archived: built.archived,
+    needsReview: built.needsReview,
     source: built.source,
     updatedByEmail: actorEmail || undefined,
     createdAtMs: nowMs,
