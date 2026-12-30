@@ -560,7 +560,7 @@ export function ArticlesPage({
 
           <div className="field-group">
             <label className="field-label">Filter Warna & Status</label>
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6 }}>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(120px, 1fr))", gap: 6 }}>
               <select
                 className="select"
                 value={colorFilter}

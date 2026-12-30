@@ -165,14 +165,23 @@ export function AnalyticsPage({
           </div>
           <div
             style={{
-              display: "grid",
-              gridTemplateColumns: "repeat(12, minmax(0, 1fr))",
-              gap: 6,
-              alignItems: "end",
-              height: 110,
-              paddingTop: 10,
+              width: "100%",
+              maxWidth: "100%",
+              overflowX: "auto",
+              WebkitOverflowScrolling: "touch",
             }}
           >
+            <div
+              style={{
+                display: "grid",
+                gridTemplateColumns: "repeat(12, minmax(0, 1fr))",
+                gap: 6,
+                alignItems: "end",
+                height: 110,
+                paddingTop: 10,
+                minWidth: 420,
+              }}
+            >
             {monthlyPeak.sums.map((item) => {
               const hPct = Math.max(4, Math.round((item.rev / monthlyPeak.maxRev) * 100));
               return (
@@ -202,6 +211,7 @@ export function AnalyticsPage({
                 </div>
               );
             })}
+            </div>
           </div>
         </div>
       </div>

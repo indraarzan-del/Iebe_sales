@@ -13,12 +13,14 @@ import {
   FileSpreadsheet,
   Home,
   LayoutDashboard,
+  Menu,
   Moon,
   Package,
   Receipt,
   Settings,
   Sun,
   Warehouse,
+  X,
 } from "lucide-react";
 import { Component, type ReactNode, useCallback, useEffect, useMemo, useState } from "react";
 import { AccessDeniedScreen } from "./components/AccessDeniedScreen";
@@ -165,6 +167,7 @@ function AuthenticatedWorkspace({
   const [discountModalOpen, setDiscountModalOpen] = useState(false);
   const [storeManagerChannel, setStoreManagerChannel] = useState<SalesChannel | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
 
   const notify = useCallback((text: string, kind: "success" | "error" = "success") => {
@@ -313,6 +316,15 @@ function AuthenticatedWorkspace({
       setActiveTab(navItems[0].id);
     }
   }, [navItems, activeTab]);
+
+  useEffect(() => {
+    if (!mobileDrawerOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setMobileDrawerOpen(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [mobileDrawerOpen]);
 
   if (resolving || !session) {
     return (
@@ -463,14 +475,22 @@ function AuthenticatedWorkspace({
       <div className="app-main-wrap">
         <header className="app-topbar">
           <div className="topbar-left">
+            <button
+              type="button"
+              className="btn-icon mobile-only"
+              onClick={() => setMobileDrawerOpen(true)}
+              aria-label="Buka menu navigasi"
+            >
+              <Menu size={18} />
+            </button>
             <div className="brand-mark brand-mark-sm mobile-only">
               <img src="./icons/iebe-logo.png" alt="Logo ie-be" />
             </div>
-            <div style={{ minWidth: 0 }}>
+            <div style={{ minWidth: 0, flex: 1 }}>
               <div className="topbar-title">
                 {navItems.find((i) => i.id === activeTab)?.label || "IE-BE Sales"}
               </div>
-              <div className="faint" style={{ fontSize: 11 }}>
+              <div className="faint topbar-sub">
                 {session.userEmail} · {session.role}
               </div>
             </div>
@@ -650,9 +670,115 @@ function AuthenticatedWorkspace({
         </main>
       </div>
 
-      {/* Mobile Bottom Nav */}
+      {/* Mobile Slide-Over Drawer (replaces fixed sidebar on <= 899px) */}
+      {mobileDrawerOpen && (
+        <div
+          className="mobile-drawer-backdrop mobile-only"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Menu Navigasi"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setMobileDrawerOpen(false);
+          }}
+        >
+          <aside className="mobile-drawer">
+            <div className="mobile-drawer-header">
+              <div className="row-gap" style={{ gap: 10, minWidth: 0, flex: 1 }}>
+                <div className="brand-mark brand-mark-sm">
+                  <img src="./icons/iebe-logo.png" alt="Logo ie-be" />
+                </div>
+                <div style={{ minWidth: 0 }}>
+                  <div className="brand-title" style={{ whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                    {profile?.storeName || "IE-BE Sales"}
+                  </div>
+                  <div className="brand-sub">Role: {session.role}</div>
+                </div>
+              </div>
+              <button
+                type="button"
+                className="btn-icon"
+                onClick={() => setMobileDrawerOpen(false)}
+                aria-label="Tutup menu"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <nav className="mobile-drawer-nav" aria-label="Menu Mobile">
+              {navItems.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  className={`nav-item-btn ${activeTab === item.id ? "active" : ""}`}
+                  onClick={() => {
+                    setActiveTab(item.id);
+                    setMobileDrawerOpen(false);
+                  }}
+                >
+                  {item.icon}
+                  <span>{item.label}</span>
+                </button>
+              ))}
+            </nav>
+
+            <div className="mobile-drawer-footer">
+              {session.role === "OWNER" && previewMode !== "OWNER" && (
+                <button
+                  type="button"
+                  className="btn btn-sm btn-soft-emerald"
+                  onClick={() => {
+                    setPreviewMode("OWNER");
+                    setActiveTab("DASHBOARD");
+                    setMobileDrawerOpen(false);
+                  }}
+                >
+                  Kembali ke Mode Owner
+                </button>
+              )}
+              {canInstallPwa && (
+                <button
+                  type="button"
+                  className="btn btn-sm btn-primary"
+                  onClick={() => {
+                    setMobileDrawerOpen(false);
+                    onInstallPwa();
+                  }}
+                >
+                  <Download size={14} />
+                  Install Web App (PWA)
+                </button>
+              )}
+              <div className="row-gap" style={{ gap: 8 }}>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  style={{ flex: 1 }}
+                  onClick={onToggleTheme}
+                >
+                  {theme === "dark" ? <Sun size={14} /> : <Moon size={14} />}
+                  {theme === "dark" ? "Terang" : "Gelap"}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  style={{ flex: 1 }}
+                  onClick={() => {
+                    setMobileDrawerOpen(false);
+                    setSettingsOpen(true);
+                  }}
+                >
+                  <Settings size={14} />
+                  Setelan
+                </button>
+              </div>
+            </div>
+          </aside>
+        </div>
+      )}
+
+      {/* Mobile Bottom Nav (compact primary tabs + Menu drawer trigger when >4 items) */}
       <nav className="mobile-bottom-nav" aria-label="Navigasi Bawah">
-        {navItems.map((item) => (
+        {(navItems.length > 4 ? navItems.slice(0, 4) : navItems).map((item) => (
           <button
             key={item.id}
             type="button"
@@ -663,6 +789,19 @@ function AuthenticatedWorkspace({
             <span>{item.label}</span>
           </button>
         ))}
+        {navItems.length > 4 && (
+          <button
+            type="button"
+            className={`bottom-nav-btn ${
+              navItems.slice(4).some((i) => i.id === activeTab) ? "active" : ""
+            }`}
+            onClick={() => setMobileDrawerOpen(true)}
+            aria-label="Menu lainnya"
+          >
+            <Menu size={18} />
+            <span>Menu</span>
+          </button>
+        )}
       </nav>
 
       {/* Modals */}

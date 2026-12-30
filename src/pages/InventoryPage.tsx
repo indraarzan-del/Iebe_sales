@@ -667,7 +667,7 @@ export function InventoryPage({
 
       {autoAddedNotice && (
         <div className="banner banner-amber" style={{ fontSize: 12.5, gap: 10, flexWrap: "wrap" }}>
-          <div style={{ flex: 1, minWidth: 200 }}>
+          <div style={{ flex: 1, minWidth: 0 }}>
             <div className="row-gap" style={{ gap: 6, flexWrap: "wrap" }}>
               <Sparkles size={14} />
               <strong>Artikel baru ditambahkan ke database</strong>
