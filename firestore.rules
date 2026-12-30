@@ -96,6 +96,13 @@ service cloud.firestore {
              isSpvDoc(ownerDoc(ownerUid), authEmailLower());
     }
 
+    function isAssignedGudang(ownerUid) {
+      return hasVerifiedEmail() &&
+             exists(/databases/$(database)/documents/users/$(ownerUid)) &&
+             isAssignedSpgDoc(ownerDoc(ownerUid), authEmailLower()) &&
+             isGudangDoc(ownerDoc(ownerUid), authEmailLower());
+    }
+
     function isAssignedSpg(ownerUid) {
       return hasVerifiedEmail() &&
              exists(/databases/$(database)/documents/users/$(ownerUid)) &&
@@ -206,7 +213,7 @@ service cloud.firestore {
              incoming().dateKey is string && incoming().dateKey.size() == 10 &&
              incoming().qty is int && incoming().qty >= 0 && incoming().qty <= 10000000 &&
              (!('sku' in incoming()) || (incoming().sku is string && incoming().sku.size() <= 80)) &&
-             (!('size' in incoming()) || incoming().size in ['S', 'M', 'L', '2XL', '3XL', '4XL', '5XL', '']) &&
+             (!('size' in incoming()) || incoming().size in ['S', 'M', 'L', 'XL', '2XL', '3XL', '4XL', '5XL', '']) &&
              (!('note' in incoming()) || (incoming().note is string && incoming().note.size() <= 200)) &&
              (!('submittedByEmail' in incoming()) || incoming().submittedByEmail == e);
     }
@@ -363,7 +370,7 @@ service cloud.firestore {
              data.monthIndex is int && data.monthIndex >= 1 && data.monthIndex <= 12 &&
              data.type in ['STOK_AWAL', 'IN_NEW', 'IN_REGULAR', 'TRANSFER_IN', 'TRANSFER_OUT', 'RETURN_NEW', 'RETURN_OLD', 'OUT_RETURN'] &&
              (!('sku' in data) || (data.sku is string && data.sku.size() <= 80)) &&
-             (!('size' in data) || data.size in ['S', 'M', 'L', '2XL', '3XL', '4XL', '5XL', '']) &&
+             (!('size' in data) || data.size in ['S', 'M', 'L', 'XL', '2XL', '3XL', '4XL', '5XL', '']) &&
              (!('stockBucket' in data) || (data.stockBucket in ['REGULAR', 'NEW'])) &&
              data.qty is int &&
              ((data.type == 'STOK_AWAL' && data.qty >= 0 && data.qty <= 10000000) ||
@@ -407,6 +414,27 @@ service cloud.firestore {
              data.sortOrder >= 0 &&
              data.sortOrder <= 10000 &&
              (!('isDefault' in data) || data.isDefault is bool) &&
+             (!('updatedByEmail' in data) || (data.updatedByEmail is string && data.updatedByEmail.size() <= 120));
+    }
+
+    function isValidArticle(data, userId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.articleCode is string &&
+             data.articleCode.size() >= 1 &&
+             data.articleCode.size() <= 80 &&
+             data.namaBarang is string &&
+             data.namaBarang.size() >= 1 &&
+             data.namaBarang.size() <= 120 &&
+             (!('categoryCode' in data) || (data.categoryCode is string && data.categoryCode.size() <= 16)) &&
+             (!('categoryName' in data) || (data.categoryName is string && data.categoryName.size() <= 80)) &&
+             (!('colorCode' in data) || (data.colorCode is string && data.colorCode.size() <= 16)) &&
+             (!('colorName' in data) || (data.colorName is string && data.colorName.size() <= 60)) &&
+             (!('hargaDefault' in data) || (data.hargaDefault is int && data.hargaDefault >= 0 && data.hargaDefault <= 100000000000)) &&
+             (!('hargaModal' in data) || (data.hargaModal is int && data.hargaModal >= 0 && data.hargaModal <= 100000000000)) &&
+             (!('sizes' in data) || (data.sizes is list && data.sizes.size() <= 16)) &&
+             (!('archived' in data) || data.archived is bool) &&
+             (!('source' in data) || data.source in ['MANUAL', 'IMPORT', 'AUTO_SKU']) &&
              (!('updatedByEmail' in data) || (data.updatedByEmail is string && data.updatedByEmail.size() <= 120));
     }
 
@@ -633,7 +661,7 @@ service cloud.firestore {
                          incoming().monthIndex is int && incoming().monthIndex >= 1 && incoming().monthIndex <= 12 &&
                          incoming().qty is int && incoming().qty >= 1 && incoming().qty <= 10000000 &&
                          (!('sku' in incoming()) || (incoming().sku is string && incoming().sku.size() <= 80)) &&
-                         (!('size' in incoming()) || incoming().size in ['S', 'M', 'L', '2XL', '3XL', '4XL', '5XL', '']) &&
+                         (!('size' in incoming()) || incoming().size in ['S', 'M', 'L', 'XL', '2XL', '3XL', '4XL', '5XL', '']) &&
                          (!('stockBucket' in incoming()) || incoming().stockBucket in ['REGULAR', 'NEW']) &&
                          (!('productCategory' in incoming()) || incoming().productCategory in ['SP', 'H1', 'COUNTER', 'NEW_PRODUCT']) &&
                          (!('quantitySent' in incoming()) || (incoming().quantitySent is int && incoming().quantitySent >= 0 && incoming().quantitySent <= 10000000)) &&
@@ -677,6 +705,41 @@ service cloud.firestore {
                          ]);
 
         allow delete: if isValidId(schemeId) && (isOwner(userId) || isAssignedSpv(userId));
+      }
+
+      match /articles/{articleId} {
+        allow get: if isValidId(articleId) && (isOwner(userId) || isAssignedSpg(userId));
+        allow list: if isOwner(userId) || isAssignedSpg(userId);
+
+        allow create: if isValidId(articleId) &&
+                         (isOwner(userId) || isAssignedSpv(userId) || isAssignedGudang(userId)) &&
+                         incoming().keys().hasAll(['userId', 'articleCode', 'namaBarang', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'articleCode', 'namaBarang', 'categoryCode', 'categoryName',
+                           'colorCode', 'colorName', 'hargaDefault', 'hargaModal', 'sizes',
+                           'archived', 'source', 'updatedByEmail', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidTimestamp(incoming().createdAt) &&
+                         isValidTimestamp(incoming().updatedAt) &&
+                         (isOwner(userId) || !('hargaModal' in incoming())) &&
+                         (!('updatedByEmail' in incoming()) || isOwner(userId) || incoming().updatedByEmail == authEmailLower()) &&
+                         isValidArticle(incoming(), userId);
+
+        allow update: if isValidId(articleId) &&
+                         (isOwner(userId) || isAssignedSpv(userId) || isAssignedGudang(userId)) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         isValidTimestamp(incoming().updatedAt) &&
+                         (isOwner(userId) || !incoming().diff(existing()).affectedKeys().hasAny(['hargaModal'])) &&
+                         (!('updatedByEmail' in incoming()) || isOwner(userId) || incoming().updatedByEmail == authEmailLower()) &&
+                         isValidArticle(incoming(), userId) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'articleCode', 'namaBarang', 'categoryCode', 'categoryName',
+                           'colorCode', 'colorName', 'hargaDefault', 'hargaModal', 'sizes',
+                           'archived', 'source', 'updatedByEmail', 'updatedAt'
+                         ]);
+
+        allow delete: if isValidId(articleId) && isOwner(userId);
       }
     }
   }

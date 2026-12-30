@@ -8,6 +8,7 @@ import {
 } from "firebase/auth";
 import {
   BarChart3,
+  Database,
   Download,
   FileSpreadsheet,
   Home,
@@ -28,11 +29,16 @@ import { StoreManagementModal } from "./components/StoreManagementModal";
 import { SyncStatusBadge, SyncStatusBanner } from "./components/SyncStatusBanner";
 import { FIREBASE_CONFIG, firebaseAuth, googleProvider } from "./firebase/config";
 import { AnalyticsPage } from "./pages/AnalyticsPage";
+import { ArticlesPage } from "./pages/ArticlesPage";
 import { DailySalesPage } from "./pages/DailySalesPage";
 import { DashboardPage } from "./pages/DashboardPage";
 import { GudangHomePage } from "./pages/GudangHomePage";
 import { SheetPage } from "./pages/SheetPage";
 import { SpgHomePage } from "./pages/SpgHomePage";
+import {
+  subscribeArticles,
+  type ArticleSyncMode,
+} from "./services/articleRepository";
 import {
   approveOrRejectReturn,
   confirmOrRejectShipmentReceipt,
@@ -45,6 +51,7 @@ import {
 } from "./services/kasirRepository";
 import {
   SPG_LOCKED_YEAR,
+  type ArticleMaster,
   type ChannelFilter,
   type DailySaleEntry,
   type DiscountScheme,
@@ -128,6 +135,9 @@ function AuthenticatedWorkspace({
   const [dailySales, setDailySales] = useState<DailySaleEntry[]>([]);
   const [stockMovements, setStockMovements] = useState<StockMovement[]>([]);
   const [discountSchemes, setDiscountSchemes] = useState<DiscountScheme[]>([]);
+  const [articles, setArticles] = useState<ArticleMaster[]>([]);
+  const [articleSyncMode, setArticleSyncMode] = useState<ArticleSyncMode>("CACHE");
+  const [articleSyncDetail, setArticleSyncDetail] = useState("Memuat database artikel...");
   const [syncState, setSyncState] = useState<SyncState>({
     status: "LOADING",
     detail: "Menghubungkan ke Firestore...",
@@ -217,6 +227,11 @@ function AuthenticatedWorkspace({
           onErr
         );
     const uDiscounts = subscribeDiscountSchemes(ownerUid, setDiscountSchemes, onErr);
+    const uArticles = subscribeArticles(ownerUid, (list, mode, detail) => {
+      setArticles(list);
+      setArticleSyncMode(mode);
+      setArticleSyncDetail(detail);
+    });
 
     return () => {
       uProfile();
@@ -224,6 +239,7 @@ function AuthenticatedWorkspace({
       uMovs();
       uSales();
       uDiscounts();
+      uArticles();
     };
   }, [session, retryCounter]);
 
@@ -237,6 +253,7 @@ function AuthenticatedWorkspace({
     if (session.role === "GUDANG" || (session.role === "OWNER" && previewMode === "GUDANG")) {
       return [
         { id: "GUDANG_HOME", label: "Gudang HO", icon: <Warehouse size={18} /> },
+        { id: "ARTICLES", label: "Artikel", icon: <Database size={18} /> },
       ];
     }
     if (session.role === "SPG" || (session.role === "OWNER" && previewMode === "SPG")) {
@@ -251,6 +268,7 @@ function AuthenticatedWorkspace({
         { id: "DASHBOARD", label: "Dashboard", icon: <LayoutDashboard size={18} /> },
         { id: "DAILY", label: "Input Jual", icon: <Receipt size={18} /> },
         { id: "GUDANG_HOME", label: "Gudang", icon: <Warehouse size={18} /> },
+        { id: "ARTICLES", label: "Artikel", icon: <Database size={18} /> },
       ];
     }
     return [
@@ -258,6 +276,7 @@ function AuthenticatedWorkspace({
       { id: "SHEET", label: "Sheet", icon: <FileSpreadsheet size={18} /> },
       { id: "ANALYTICS", label: "Analitik", icon: <BarChart3 size={18} /> },
       { id: "GUDANG_HOME", label: "Gudang", icon: <Warehouse size={18} /> },
+      { id: "ARTICLES", label: "Artikel", icon: <Database size={18} /> },
       { id: "DAILY", label: "Input Jual", icon: <Receipt size={18} /> },
     ];
   }, [session, previewMode]);
@@ -525,8 +544,21 @@ function AuthenticatedWorkspace({
               role={session.role}
               stores={stores}
               stockMovements={stockMovements}
+              articles={articles}
               profile={profile}
               onOpenStockModal={(cfg) => setStockModalConfig(cfg)}
+              onOpenArticles={() => setActiveTab("ARTICLES")}
+              onNotify={notify}
+            />
+          )}
+
+          {activeTab === "ARTICLES" && (
+            <ArticlesPage
+              ownerUid={ownerUid}
+              role={session.role}
+              articles={articles}
+              syncMode={articleSyncMode}
+              syncDetail={articleSyncDetail}
               onNotify={notify}
             />
           )}
@@ -581,9 +613,11 @@ function AuthenticatedWorkspace({
           role={session.role}
           stores={stores}
           existingMovements={stockMovements}
+          articles={articles}
           config={stockModalConfig}
           onClose={() => setStockModalConfig(null)}
           onSaved={(msg) => notify(msg, "success")}
+          onNotify={notify}
         />
       )}
 

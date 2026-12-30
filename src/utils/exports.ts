@@ -28,6 +28,13 @@ import {
   resolveSizeLabel,
   stripManualRefPrefix,
 } from "./formatters";
+import {
+  SURAT_JALAN_COMPANY,
+  aggregateSuratJalanRows,
+  computeSuratJalanDiscount,
+  formatIndonesianFullDate,
+  terbilangRupiah,
+} from "./skuParser";
 
 const CSV_BOM = "\uFEFF";
 
@@ -297,130 +304,320 @@ export function buildSuratJalanShareText(params: {
   return lines.join("\n");
 }
 
-export function buildSuratJalanPrintHtml(params: {
-  title: string;
+export interface SuratJalanPrintOptions {
+  title?: string;
   sjNumber: string;
   dateKey: string;
-  sourceLabel: string;
+  sourceLabel?: string;
   destLabel: string;
+  destAddress?: string;
+  city?: string;
+  discountText?: string;
+  makerName?: string;
+  approverName?: string;
+  spgName?: string;
   items: StockMovementItemDraft[];
+  articles?: import("../types/models").ArticleMaster[];
   note?: string;
   extraHeaderLine?: string;
   leftSignatureLabel?: string;
   rightSignatureLabel?: string;
   hideCategory?: boolean;
-}): string {
+}
+
+export function buildSuratJalanPrintHtml(params: SuratJalanPrintOptions): string {
   const {
-    title,
     sjNumber,
     dateKey,
-    sourceLabel,
     destLabel,
+    destAddress = "",
+    city = "Bekasi",
+    discountText = "",
+    makerName = "SYAEFUL",
+    approverName = "JAJAT",
+    spgName = "",
     items,
+    articles = [],
     note = "",
     extraHeaderLine = "",
-    leftSignatureLabel = "Pengirim / Gudang",
-    rightSignatureLabel = "Penerima / Toko",
-    hideCategory = false,
   } = params;
-  const skuMode =
-    hideCategory || items.some((i) => i.sku.trim() !== "" || normalizeGarmentSize(i.size) !== "" || !i.includeCategoryMetadata);
-  let totalQty = 0;
-  let totalVal = 0;
-  const rowsHtml = items
-    .map((item, idx) => {
-      const qty = parseLongInput(item.qtyText, 10_000_000);
-      const price = parseLongInput(item.priceText, 100_000_000_000);
-      const sub = qty * price;
-      totalQty += qty;
-      totalVal += sub;
-      const priceText = price > 0 ? formatRupiah(price) : "-";
-      const subText = sub > 0 ? formatRupiah(sub) : "-";
-      const col2 = skuMode ? item.sku.trim() || `Item #${idx + 1}` : productCategoryLabel(item.category);
-      const col3 = skuMode
-        ? normalizeGarmentSize(item.size) || "-"
-        : item.bucket === "NEW"
-        ? "Baru"
-        : "Reguler";
+
+  const matrixRows = aggregateSuratJalanRows(items, articles);
+  const totalJml = matrixRows.reduce((a, r) => a + r.jml, 0);
+  const totalGross = matrixRows.reduce((a, r) => a + r.subtotal, 0);
+  const discInfo = computeSuratJalanDiscount(discountText, totalGross);
+  const terbilangText = terbilangRupiah(discInfo.nettoAmount);
+  const fullDate = formatIndonesianFullDate(dateKey);
+
+  const fmtCellQty = (v: number) => (v > 0 ? formatNumber(v) : "");
+
+  const rowsHtml = matrixRows
+    .map((row, idx) => {
+      const extras = Object.entries(row.extraSizes)
+        .filter(([, q]) => q > 0)
+        .map(([sz, q]) => `${sz}:${q}`)
+        .join(" ");
+      const ketParts = [
+        extras ? `(${extras})` : "",
+        row.subtotal > 0 ? formatRupiah(row.subtotal) : "",
+        row.keteranganNote || "",
+      ].filter(Boolean);
       return `<tr>
         <td class="c">${idx + 1}</td>
-        <td>${escapeHtml(col2)}</td>
-        <td class="c"><strong>${escapeHtml(col3)}</strong></td>
-        <td class="r"><strong>${escapeHtml(formatNumber(qty))}</strong></td>
-        <td class="r">${escapeHtml(priceText)}</td>
-        <td class="r">${escapeHtml(subText)}</td>
+        <td>${escapeHtml(row.namaBarang)}</td>
+        <td class="mono">${escapeHtml(row.artikel)}</td>
+        <td class="c">${escapeHtml(row.warna)}</td>
+        <td class="c">${escapeHtml(fmtCellQty(row.qtyS))}</td>
+        <td class="c">${escapeHtml(fmtCellQty(row.qtyM))}</td>
+        <td class="c">${escapeHtml(fmtCellQty(row.qtyL))}</td>
+        <td class="c">${escapeHtml(fmtCellQty(row.qtyXL))}</td>
+        <td class="c">${escapeHtml(fmtCellQty(row.qty2XL))}</td>
+        <td class="r"><strong>${escapeHtml(formatNumber(row.jml))}</strong></td>
+        <td class="r">${escapeHtml(row.harga > 0 ? formatNumber(row.harga) : "-")}</td>
+        <td class="r">${escapeHtml(ketParts.join(" · ") || "-")}</td>
       </tr>`;
     })
+    .join("\n");
+
+  const minRows = Math.max(0, 6 - matrixRows.length);
+  const fillerRows = Array.from({ length: minRows })
+    .map(
+      () => `<tr class="filler">
+        <td>&nbsp;</td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td>
+      </tr>`
+    )
     .join("\n");
 
   return `<!DOCTYPE html>
 <html lang="id">
 <head>
 <meta charset="UTF-8" />
-<title>${escapeHtml(title)} - ${escapeHtml(sjNumber || "-")}</title>
+<title>SURAT JALAN - ${escapeHtml(sjNumber || "-")}</title>
 <style>
-  body { font-family: system-ui, -apple-system, sans-serif; color: #1a1f1c; padding: 24px; font-size: 12px; }
-  .header { border-bottom: 2px solid #0d7a5f; padding-bottom: 10px; margin-bottom: 14px; display: flex; justify-content: space-between; align-items: flex-end; }
-  .brand { font-size: 18px; font-weight: bold; color: #0d7a5f; }
-  .doc-title { font-size: 15px; font-weight: bold; margin-top: 2px; }
-  .sj-box { background: #f2f7f5; border: 1px solid #cde0d9; padding: 10px 12px; border-radius: 6px; margin-bottom: 14px; }
-  .meta-row { margin: 3px 0; }
-  table { width: 100%; border-collapse: collapse; margin-top: 8px; }
-  th { background: #0d7a5f; color: #ffffff; padding: 7px 6px; font-size: 11px; text-align: left; }
-  th.c, td.c { text-align: center; }
-  th.r, td.r { text-align: right; }
-  td { border-bottom: 1px solid #d9e2de; padding: 6px; }
-  tr.gt td { background: #e6f2ee; font-weight: bold; border-top: 2px solid #0d7a5f; }
-  .note { margin-top: 12px; padding: 8px 10px; background: #faf6f0; border-left: 3px solid #9c6b3b; }
-  .sigs { margin-top: 42px; display: flex; justify-content: space-between; }
-  .sig-col { width: 42%; text-align: center; }
-  .sig-line { margin-top: 48px; border-top: 1px solid #444; padding-top: 4px; font-size: 11px; }
+  @page { size: A4 landscape; margin: 10mm; }
+  * { box-sizing: border-box; }
+  body {
+    font-family: Arial, Helvetica, sans-serif;
+    color: #111111;
+    margin: 0;
+    padding: 8px;
+    font-size: 11px;
+    background: #ffffff;
+  }
+  .sheet {
+    width: 100%;
+    max-width: 1100px;
+    margin: 0 auto;
+    border: 1.5px solid #111111;
+    padding: 14px 16px 12px;
+  }
+  .top-grid {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 18px;
+    margin-bottom: 10px;
+  }
+  .company-block { width: 52%; line-height: 1.35; }
+  .company-name { font-size: 15px; font-weight: 800; letter-spacing: 0.02em; }
+  .dest-block { width: 44%; line-height: 1.38; border: 1px solid #222; padding: 7px 10px; }
+  .dest-date { font-weight: 600; margin-bottom: 4px; }
+  .title-band {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    border-top: 2px solid #111;
+    border-bottom: 1.5px solid #111;
+    padding: 6px 2px;
+    margin-bottom: 8px;
+  }
+  .title-spacer { width: 22%; font-size: 10.5px; }
+  .title-center { width: 56%; text-align: center; }
+  .sj-title { font-size: 18px; font-weight: 800; letter-spacing: 0.14em; }
+  .sj-no { font-size: 12.5px; font-weight: 700; margin-top: 2px; }
+  .discount-box {
+    width: 22%;
+    text-align: right;
+    font-size: 11px;
+  }
+  .discount-badge {
+    display: inline-block;
+    border: 1px solid #111;
+    padding: 3px 8px;
+    font-weight: 700;
+    min-width: 96px;
+    text-align: center;
+  }
+  table { width: 100%; border-collapse: collapse; table-layout: fixed; }
+  th, td { border: 1px solid #222222; padding: 4px 5px; font-size: 10.2px; word-wrap: break-word; }
+  th { background: #eef1f0; font-weight: 700; text-align: center; font-size: 9.8px; }
+  td.c { text-align: center; }
+  td.r { text-align: right; font-variant-numeric: tabular-nums; }
+  td.mono { font-family: "Courier New", monospace; font-size: 9.8px; font-weight: 700; }
+  tr.filler td { height: 22px; }
+  tr.total-row td { font-weight: 800; background: #f4f6f5; }
+  tr.netto-row td { font-weight: 800; font-size: 11px; background: #e8eeec; }
+  .terbilang {
+    margin-top: 6px;
+    padding: 6px 10px;
+    border: 1px solid #222;
+    background: #fafafa;
+    font-size: 10.8px;
+  }
+  .sig-grid {
+    display: flex;
+    justify-content: space-between;
+    align-items: stretch;
+    gap: 12px;
+    margin-top: 14px;
+  }
+  .sig-col {
+    width: 26%;
+    text-align: center;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    min-height: 92px;
+  }
+  .sig-title { font-weight: 700; font-size: 10.5px; }
+  .sig-name { border-top: 1px solid #111; padding-top: 4px; font-weight: 700; font-size: 10.5px; }
+  .stamp-box {
+    border: 1.5px dashed #333;
+    border-radius: 6px;
+    padding: 6px;
+    margin: 4px auto 0;
+    width: 170px;
+    font-size: 9.2px;
+    font-weight: 700;
+    color: #333;
+    letter-spacing: 0.04em;
+  }
+  .footer-note {
+    margin-top: 10px;
+    border-top: 1px solid #444;
+    padding-top: 5px;
+    font-size: 10px;
+    font-style: italic;
+  }
+  @media print {
+    body { padding: 0; }
+    .sheet { border: 1.5px solid #000; padding: 10px 12px; }
+  }
 </style>
 </head>
 <body>
-  <div class="header">
-    <div>
-      <div class="brand">IE-BE Sales</div>
-      <div class="doc-title">${escapeHtml(title)}</div>
+  <div class="sheet">
+    <div class="top-grid">
+      <div class="company-block">
+        <div class="company-name">${escapeHtml(SURAT_JALAN_COMPANY.name)}</div>
+        <div>${escapeHtml(SURAT_JALAN_COMPANY.addressLine1)}</div>
+        <div>${escapeHtml(SURAT_JALAN_COMPANY.addressLine2)}</div>
+        <div>${escapeHtml(SURAT_JALAN_COMPANY.phone)}</div>
+      </div>
+      <div class="dest-block">
+        <div class="dest-date">${escapeHtml(city)}, ${escapeHtml(fullDate)}</div>
+        <div><strong>Kepada Yth.</strong></div>
+        <div style="font-weight:800;font-size:12px;">${escapeHtml(destLabel || "-")}</div>
+        ${destAddress.trim() ? `<div>${escapeHtml(destAddress.trim())}</div>` : ""}
+        ${extraHeaderLine.trim() ? `<div style="font-size:9.8px;">${escapeHtml(extraHeaderLine.trim())}</div>` : ""}
+      </div>
     </div>
-    <div style="text-align:right;">
-      <div><strong>No. SJ:</strong> ${escapeHtml(sjNumber.trim() || "-")}</div>
-      <div>Tanggal: ${escapeHtml(formatDateDisplay(dateKey))}</div>
+
+    <div class="title-band">
+      <div class="title-spacer">Lembar Asli / Arsip Gudang</div>
+      <div class="title-center">
+        <div class="sj-title">SURAT JALAN</div>
+        <div class="sj-no">No. SJ : ${escapeHtml(sjNumber.trim() || "-")}</div>
+      </div>
+      <div class="discount-box">
+        <div style="font-weight:700;margin-bottom:2px;">Discount :</div>
+        <div class="discount-badge">${escapeHtml(discInfo.label)}</div>
+      </div>
     </div>
-  </div>
-  <div class="sj-box">
-    <div class="meta-row"><strong>Dari:</strong> ${escapeHtml(sourceLabel || "-")}</div>
-    <div class="meta-row"><strong>Tujuan:</strong> ${escapeHtml(destLabel || "-")}</div>
-    ${extraHeaderLine.trim() ? `<div class="meta-row">${escapeHtml(extraHeaderLine.trim())}</div>` : ""}
-  </div>
-  <table>
-    <thead>
-      <tr>
-        <th class="c" style="width:32px;">No</th>
+
+    <table>
+      <colgroup>
+        <col style="width:32px;" />
+        <col style="width:20%;" />
+        <col style="width:12%;" />
+        <col style="width:10%;" />
+        <col style="width:34px;" />
+        <col style="width:34px;" />
+        <col style="width:34px;" />
+        <col style="width:34px;" />
+        <col style="width:36px;" />
+        <col style="width:46px;" />
+        <col style="width:78px;" />
+        <col style="width:15%;" />
+      </colgroup>
+      <thead>
+        <tr>
+          <th rowspan="2">No</th>
+          <th rowspan="2">Nama Barang</th>
+          <th rowspan="2">Artikel</th>
+          <th rowspan="2">WARNA</th>
+          <th colspan="5">Ukuran</th>
+          <th rowspan="2">JML</th>
+          <th rowspan="2">Harga</th>
+          <th rowspan="2">Keterangan</th>
+        </tr>
+        <tr>
+          <th>S</th>
+          <th>M</th>
+          <th>L</th>
+          <th>XL</th>
+          <th>2XL</th>
+        </tr>
+      </thead>
+      <tbody>
+        ${rowsHtml}
+        ${fillerRows}
+        <tr class="total-row">
+          <td colspan="9" class="r">TOTAL</td>
+          <td class="r">${escapeHtml(formatNumber(totalJml))}</td>
+          <td class="r"></td>
+          <td class="r">${escapeHtml(totalGross > 0 ? formatRupiah(totalGross) : "-")}</td>
+        </tr>
         ${
-          skuMode
-            ? `<th>SKU / Artikel</th><th class="c" style="width:52px;">Size</th>`
-            : `<th>Kategori / Barang</th><th class="c" style="width:64px;">Jenis</th>`
+          discInfo.discountAmount > 0
+            ? `<tr class="total-row">
+                <td colspan="11" class="r">POTONGAN DISCOUNT (${escapeHtml(discInfo.label)})</td>
+                <td class="r">-${escapeHtml(formatRupiah(discInfo.discountAmount))}</td>
+              </tr>`
+            : ""
         }
-        <th class="r" style="width:68px;">Qty (pcs)</th>
-        <th class="r" style="width:100px;">Harga Satuan</th>
-        <th class="r" style="width:110px;">Subtotal</th>
-      </tr>
-    </thead>
-    <tbody>
-      ${rowsHtml}
-      <tr class="gt">
-        <td colspan="3">TOTAL (${items.length} item)</td>
-        <td class="r">${escapeHtml(formatNumber(totalQty))}</td>
-        <td class="r">-</td>
-        <td class="r">${escapeHtml(totalVal > 0 ? formatRupiah(totalVal) : "-")}</td>
-      </tr>
-    </tbody>
-  </table>
-  ${note.trim() ? `<div class="note"><strong>Catatan:</strong> ${escapeHtml(note.trim())}</div>` : ""}
-  <div class="sigs">
-    <div class="sig-col"><div>Hormat kami,</div><div class="sig-line">${escapeHtml(leftSignatureLabel)}</div></div>
-    <div class="sig-col"><div>Diterima oleh,</div><div class="sig-line">${escapeHtml(rightSignatureLabel)}</div></div>
+        <tr class="netto-row">
+          <td colspan="11" class="r">NETTO</td>
+          <td class="r">${escapeHtml(discInfo.nettoAmount > 0 ? formatRupiah(discInfo.nettoAmount) : "Rp 0")}</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <div class="terbilang">
+      <strong>Terbilang :</strong> <em>${escapeHtml(terbilangText)}</em>
+    </div>
+
+    <div class="sig-grid">
+      <div class="sig-col">
+        <div class="sig-title">DIBUAT OLEH</div>
+        <div class="sig-name">${escapeHtml(makerName || SURAT_JALAN_COMPANY.defaultMaker)}</div>
+      </div>
+      <div class="sig-col">
+        <div class="sig-title">DISETUJUI</div>
+        <div class="sig-name">${escapeHtml(approverName || SURAT_JALAN_COMPANY.defaultApprover)}</div>
+      </div>
+      <div class="sig-col" style="width:32%;">
+        <div class="sig-title">SPG</div>
+        <div class="stamp-box">${escapeHtml(SURAT_JALAN_COMPANY.stampTitle)}</div>
+        <div class="sig-name">${escapeHtml(spgName || "( ___________________ )")}</div>
+      </div>
+    </div>
+
+    <div class="footer-note">
+      <strong>Catatan :</strong> ${escapeHtml(SURAT_JALAN_COMPANY.defaultFooterNote)}${
+        note.trim() ? ` · ${escapeHtml(note.trim())}` : ""
+      }
+    </div>
   </div>
 </body>
 </html>`;

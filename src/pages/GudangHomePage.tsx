@@ -1,4 +1,5 @@
 import {
+  Database,
   Edit3,
   PackageMinus,
   PackagePlus,
@@ -13,6 +14,7 @@ import {
 import { useMemo, useState } from "react";
 import { WarehouseRecapCard } from "../components/WarehouseRecapCard";
 import type {
+  ArticleMaster,
   StockMovement,
   StockMovementItemDraft,
   StoreOutlet,
@@ -56,8 +58,10 @@ interface GudangHomePageProps {
   role: WorkspaceRole;
   stores: StoreOutlet[];
   stockMovements: StockMovement[];
+  articles?: ArticleMaster[];
   profile: UserProfile | null;
   onOpenStockModal: (cfg: StockModalConfig) => void;
+  onOpenArticles?: () => void;
   onNotify: (msg: string, kind?: "success" | "error") => void;
 }
 
@@ -66,8 +70,10 @@ export function GudangHomePage({
   role,
   stores,
   stockMovements,
+  articles = [],
   profile,
   onOpenStockModal,
+  onOpenArticles,
   onNotify,
 }: GudangHomePageProps) {
   const [monthFilter, setMonthFilter] = useState("");
@@ -226,13 +232,22 @@ export function GudangHomePage({
       qtyText: String(m.qty),
       priceText: String(m.unitPrice || 0),
     }));
+    const destStoreObj = stores.find(
+      (s) => s.id === mov.counterpartStoreId || s.name === mov.counterpartStoreName
+    );
     const html = buildSuratJalanPrintHtml({
       title: movementLabel(mov.type),
       sjNumber: sj || mov.id.slice(0, 8),
       dateKey: mov.dateKey,
       sourceLabel: mov.storeName || "Gudang HO",
       destLabel: mov.counterpartStoreName || mov.storeName || "-",
+      destAddress: destStoreObj?.city || "",
+      city: "Bekasi",
+      makerName: "SYAEFUL",
+      approverName: "JAJAT",
+      spgName: destStoreObj?.spgName || "",
       items: draftItems,
+      articles,
       note: stripManualRefPrefix(mov.note),
       hideCategory: true,
     });
@@ -290,6 +305,12 @@ export function GudangHomePage({
               <Plus size={16} />
               Stok Awal SKU
             </button>
+            {onOpenArticles && (
+              <button type="button" className="btn" onClick={onOpenArticles}>
+                <Database size={16} />
+                Database Artikel ({articles.length})
+              </button>
+            )}
           </div>
         </div>
       </div>

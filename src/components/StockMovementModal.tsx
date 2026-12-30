@@ -1,6 +1,7 @@
-import { CheckSquare, Copy, Plus, Printer, Square, Trash2, X } from "lucide-react";
+import { CheckSquare, Copy, Database, Plus, Printer, Sparkles, Square, Trash2, X } from "lucide-react";
 import { useMemo, useState } from "react";
 import type {
+  ArticleMaster,
   MovementType,
   ProductCategory,
   StockBucket,
@@ -18,6 +19,7 @@ import {
   productCategoryLabel,
   resolveMovementBucket,
 } from "../types/models";
+import { saveArticle } from "../services/articleRepository";
 import {
   saveStockMovementsBatch,
   saveStockMovementsToMultipleStores,
@@ -40,6 +42,13 @@ import {
   stripManualRefPrefix,
   todayDateKey,
 } from "../utils/formatters";
+import {
+  aggregateSuratJalanRows,
+  computeSuratJalanDiscount,
+  findArticleForSku,
+  parseSkuCode,
+  terbilangRupiah,
+} from "../utils/skuParser";
 
 export type StockModalConfig =
   | {
@@ -69,9 +78,11 @@ interface StockMovementModalProps {
   role: WorkspaceRole;
   stores: StoreOutlet[];
   existingMovements: StockMovement[];
+  articles?: ArticleMaster[];
   config: StockModalConfig;
   onClose: () => void;
   onSaved: (message: string) => void;
+  onNotify?: (message: string, kind?: "success" | "error") => void;
 }
 
 function makeItemDraft(includeCategoryMetadata: boolean, seed?: Partial<StockMovementItemDraft>): StockMovementItemDraft {
@@ -84,6 +95,13 @@ function makeItemDraft(includeCategoryMetadata: boolean, seed?: Partial<StockMov
     includeCategoryMetadata,
     qtyText: seed?.qtyText ?? "",
     priceText: seed?.priceText ?? "",
+    articleCode: seed?.articleCode,
+    namaBarang: seed?.namaBarang,
+    categoryCode: seed?.categoryCode,
+    categoryName: seed?.categoryName,
+    colorCode: seed?.colorCode,
+    colorName: seed?.colorName,
+    itemNote: seed?.itemNote,
   };
 }
 
@@ -92,9 +110,11 @@ export function StockMovementModal({
   role,
   stores,
   existingMovements,
+  articles = [],
   config,
   onClose,
   onSaved,
+  onNotify,
 }: StockMovementModalProps) {
   const isEdit = config.kind === "EDIT_MOVEMENT";
   const isGudangFlow =
@@ -183,6 +203,15 @@ export function StockMovementModal({
   const [previewOpen, setPreviewOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [quickSavingId, setQuickSavingId] = useState<string | null>(null);
+
+  // PT. IWAK BANDENG (IE-BE) Surat Jalan print metadata
+  const [sjCity, setSjCity] = useState("Bekasi");
+  const [sjDestAddress, setSjDestAddress] = useState("");
+  const [sjDiscount, setSjDiscount] = useState("");
+  const [sjMaker, setSjMaker] = useState("SYAEFUL");
+  const [sjApprover, setSjApprover] = useState("JAJAT");
+  const [sjSpg, setSjSpg] = useState("");
 
   const filteredStoresForKirim = useMemo(() => {
     const q = storeSearch.trim().toLowerCase();
@@ -246,6 +275,69 @@ export function StockMovementModal({
     setItems((prev) => prev.map((r) => (r.id === id ? { ...r, ...patch } : r)));
   };
 
+  const handleSkuInputChange = (id: string, rawSku: string) => {
+    const parsed = parseSkuCode(rawSku);
+    const matched = findArticleForSku(rawSku, articles);
+    setItems((prev) =>
+      prev.map((row) => {
+        if (row.id !== id) return row;
+        const nextPrice =
+          matched && matched.hargaDefault > 0 && (!row.priceText.trim() || row.articleCode !== parsed.articleCode)
+            ? String(matched.hargaDefault)
+            : row.priceText;
+        return {
+          ...row,
+          sku: rawSku,
+          size: parsed.size || row.size,
+          articleCode: matched?.articleCode || parsed.articleCode || undefined,
+          namaBarang: matched?.namaBarang || parsed.categoryName || undefined,
+          categoryCode: matched?.categoryCode || parsed.categoryCode || undefined,
+          categoryName: matched?.categoryName || parsed.categoryName || undefined,
+          colorCode: matched?.colorCode || parsed.colorCode || undefined,
+          colorName: matched?.colorName || parsed.colorName || undefined,
+          priceText: nextPrice,
+        };
+      })
+    );
+  };
+
+  const handleQuickSaveArticle = async (item: StockMovementItemDraft) => {
+    const parsed = parseSkuCode(item.sku);
+    const articleCode = (parsed.articleCode || item.sku.trim().toUpperCase()).replace(/\s+/g, "");
+    if (!articleCode) {
+      setErrorMsg("Masukkan kode SKU / artikel terlebih dahulu.");
+      return;
+    }
+    setQuickSavingId(item.id);
+    setErrorMsg(null);
+    try {
+      const priceNum = parseLongInput(item.priceText, 100_000_000_000);
+      const res = await saveArticle(ownerUid, role === "OWNER", {
+        articleCode,
+        namaBarang: item.namaBarang || parsed.categoryName || articleCode,
+        categoryCode: item.categoryCode || parsed.categoryCode,
+        categoryName: item.categoryName || parsed.categoryName,
+        colorCode: item.colorCode || parsed.colorCode,
+        colorName: item.colorName || parsed.colorName,
+        hargaDefault: priceNum,
+        sizes: [normalizeGarmentSize(item.size) || "L"],
+        source: "MANUAL",
+      });
+      const noteMsg =
+        res.mode === "LOCAL_FALLBACK"
+          ? `Artikel ${res.article.articleCode} tersimpan lokal (cache).`
+          : `Artikel ${res.article.articleCode} ditambahkan ke Master SKU.`;
+      if (onNotify) onNotify(noteMsg, "success");
+      else onSaved(noteMsg);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Gagal menyimpan artikel ke Master SKU.");
+    } finally {
+      setQuickSavingId(null);
+    }
+  };
+
+  const canQuickSaveArticle = role === "OWNER" || role === "SPV" || role === "GUDANG";
+
   const removeItemRow = (id: string) => {
     setItems((prev) => (prev.length <= 1 ? prev : prev.filter((r) => r.id !== id)));
   };
@@ -308,7 +400,21 @@ export function StockMovementModal({
         ? `${returnReason.trim()}${note.trim() ? ` · ${note.trim()}` : ""}`
         : note.trim();
 
-    return { activeSj, sourceLabel, destLabel, fullNote };
+    const targetStoreObj =
+      config.kind === "GUDANG_KIRIM"
+        ? selectedStoresList[0]
+        : config.kind === "GUDANG_TERIMA_RETUR"
+        ? activeStores.find((s) => s.id === counterpartId)
+        : config.kind === "STORE_MOVEMENT"
+        ? storeTab === "MUTASI"
+          ? activeStores.find((s) => s.id === counterpartId)
+          : config.store
+        : undefined;
+
+    const autoDestAddress = targetStoreObj?.city ? targetStoreObj.city : "";
+    const autoSpgName = targetStoreObj?.spgName ? targetStoreObj.spgName : "";
+
+    return { activeSj, sourceLabel, destLabel, fullNote, autoDestAddress, autoSpgName };
   }, [
     config,
     multiStoreSjNumbers,
@@ -322,6 +428,20 @@ export function StockMovementModal({
     note,
   ]);
 
+  const previewItemsList = validItems.length > 0 ? validItems : items;
+  const previewMatrixRows = useMemo(
+    () => aggregateSuratJalanRows(previewItemsList, articles),
+    [previewItemsList, articles]
+  );
+  const previewGrossTotal = useMemo(
+    () => previewMatrixRows.reduce((sum, r) => sum + r.subtotal, 0),
+    [previewMatrixRows]
+  );
+  const previewDiscountInfo = useMemo(
+    () => computeSuratJalanDiscount(sjDiscount, previewGrossTotal),
+    [sjDiscount, previewGrossTotal]
+  );
+
   const handlePrintSj = () => {
     const html = buildSuratJalanPrintHtml({
       title: modalTitle,
@@ -329,7 +449,14 @@ export function StockMovementModal({
       dateKey,
       sourceLabel: sjPreviewMeta.sourceLabel,
       destLabel: sjPreviewMeta.destLabel,
-      items: validItems.length > 0 ? validItems : items,
+      destAddress: sjDestAddress.trim() || sjPreviewMeta.autoDestAddress,
+      city: sjCity.trim() || "Bekasi",
+      discountText: sjDiscount.trim(),
+      makerName: sjMaker.trim() || "SYAEFUL",
+      approverName: sjApprover.trim() || "JAJAT",
+      spgName: sjSpg.trim() || sjPreviewMeta.autoSpgName,
+      items: previewItemsList,
+      articles,
       note: sjPreviewMeta.fullNote,
       hideCategory,
     });
@@ -865,8 +992,8 @@ export function StockMovementModal({
                           type="text"
                           className="input"
                           value={item.sku}
-                          onChange={(e) => updateItemRow(item.id, { sku: e.target.value })}
-                          placeholder="Ketik kode SKU atau nama artikel..."
+                          onChange={(e) => handleSkuInputChange(item.id, e.target.value)}
+                          placeholder="Contoh: A1BP8006WHTM"
                         />
                       </div>
 
@@ -885,6 +1012,43 @@ export function StockMovementModal({
                         </select>
                       </div>
                     </div>
+
+                    {item.sku.trim().length >= 3 && (() => {
+                      const parsedInfo = parseSkuCode(item.sku);
+                      const matchedArt = findArticleForSku(item.sku, articles);
+                      return (
+                        <div className="row-between" style={{ gap: 8, flexWrap: "wrap", fontSize: 11.5 }}>
+                          <div className="row-gap" style={{ gap: 6, flexWrap: "wrap" }}>
+                            <span className={`badge ${matchedArt ? "badge-emerald" : "badge-indigo"}`}>
+                              <Sparkles size={11} />
+                              {matchedArt ? "Master SKU" : "Auto-Parse"}
+                            </span>
+                            <span className="muted">
+                              <strong>{matchedArt?.articleCode || parsedInfo.articleCode || item.sku.trim().toUpperCase()}</strong>
+                              {(matchedArt?.categoryName || parsedInfo.categoryName)
+                                ? ` · ${matchedArt?.categoryName || parsedInfo.categoryName}`
+                                : ""}
+                              {(matchedArt?.colorName || parsedInfo.colorName)
+                                ? ` · ${matchedArt?.colorName || parsedInfo.colorName}`
+                                : ""}
+                              {parsedInfo.size ? ` · ${parsedInfo.size}` : ""}
+                            </span>
+                          </div>
+                          {!matchedArt && canQuickSaveArticle && (
+                            <button
+                              type="button"
+                              className="btn btn-sm"
+                              style={{ minHeight: 28, padding: "2px 8px", fontSize: 11 }}
+                              disabled={quickSavingId === item.id}
+                              onClick={() => handleQuickSaveArticle(item)}
+                            >
+                              <Database size={12} />
+                              {quickSavingId === item.id ? "Menyimpan..." : "+ Simpan ke Master SKU"}
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })()}
 
                     {/* Store-only optional category & bucket */}
                     {!hideCategory && (
@@ -995,9 +1159,14 @@ export function StockMovementModal({
 
             {/* Inline Preview toggle */}
             {previewOpen && (
-              <div className="card" style={{ background: "var(--bg-subtle)" }}>
-                <div className="row-between" style={{ marginBottom: 8 }}>
-                  <strong>Pratinjau Surat Jalan</strong>
+              <div className="card" style={{ background: "var(--bg-subtle)", display: "flex", flexDirection: "column", gap: 10 }}>
+                <div className="row-between">
+                  <div>
+                    <strong>Pratinjau Surat Jalan · PT. IWAK BANDENG (IE-BE)</strong>
+                    <div className="faint" style={{ fontSize: 11.5 }}>
+                      No. SJ: <strong>{sjPreviewMeta.activeSj || "-"}</strong> · {formatDateDisplay(dateKey)} · Tujuan: {sjPreviewMeta.destLabel}
+                    </div>
+                  </div>
                   <div className="row-gap">
                     <button type="button" className="btn btn-sm" onClick={handleCopyShareText}>
                       <Copy size={13} />
@@ -1009,17 +1178,140 @@ export function StockMovementModal({
                     </button>
                   </div>
                 </div>
-                <div style={{ fontSize: 12.5 }}>
-                  <div>No. SJ: <strong>{sjPreviewMeta.activeSj || "-"}</strong> · {formatDateDisplay(dateKey)}</div>
-                  <div>Dari: <strong>{sjPreviewMeta.sourceLabel}</strong> → Tujuan: <strong>{sjPreviewMeta.destLabel}</strong></div>
-                  <ul style={{ margin: "6px 0 0", paddingLeft: 18 }}>
-                    {(validItems.length > 0 ? validItems : items).map((it, i) => (
-                      <li key={it.id}>
-                        {it.sku.trim() || `Item #${i + 1}`} [Size {normalizeGarmentSize(it.size) || "-"}] —{" "}
-                        {formatNumber(parseLongInput(it.qtyText, 10_000_000))} pcs
-                      </li>
-                    ))}
-                  </ul>
+
+                <div className="grid-3">
+                  <div className="field-group">
+                    <label className="field-label">Kota Surat</label>
+                    <input
+                      type="text"
+                      className="input"
+                      value={sjCity}
+                      onChange={(e) => setSjCity(e.target.value)}
+                      placeholder="Bekasi"
+                    />
+                  </div>
+                  <div className="field-group">
+                    <label className="field-label">Alamat / Kota Toko</label>
+                    <input
+                      type="text"
+                      className="input"
+                      value={sjDestAddress}
+                      onChange={(e) => setSjDestAddress(e.target.value)}
+                      placeholder={sjPreviewMeta.autoDestAddress || "Alamat pengiriman / kota"}
+                    />
+                  </div>
+                  <div className="field-group">
+                    <label className="field-label">Discount (%, atau Rp)</label>
+                    <input
+                      type="text"
+                      className="input"
+                      value={sjDiscount}
+                      onChange={(e) => setSjDiscount(e.target.value)}
+                      placeholder="Contoh: 20% atau 50000"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid-3">
+                  <div className="field-group">
+                    <label className="field-label">DIBUAT OLEH</label>
+                    <input
+                      type="text"
+                      className="input"
+                      value={sjMaker}
+                      onChange={(e) => setSjMaker(e.target.value)}
+                      placeholder="SYAEFUL"
+                    />
+                  </div>
+                  <div className="field-group">
+                    <label className="field-label">DISETUJUI</label>
+                    <input
+                      type="text"
+                      className="input"
+                      value={sjApprover}
+                      onChange={(e) => setSjApprover(e.target.value)}
+                      placeholder="JAJAT"
+                    />
+                  </div>
+                  <div className="field-group">
+                    <label className="field-label">SPG</label>
+                    <input
+                      type="text"
+                      className="input"
+                      value={sjSpg}
+                      onChange={(e) => setSjSpg(e.target.value)}
+                      placeholder={sjPreviewMeta.autoSpgName || "Nama SPG penerima"}
+                    />
+                  </div>
+                </div>
+
+                <div className="table-wrap" style={{ maxHeight: 220, overflowY: "auto" }}>
+                  <table className="data-table">
+                    <thead>
+                      <tr>
+                        <th>Artikel / Barang</th>
+                        <th className="c">Warna</th>
+                        <th className="c">S</th>
+                        <th className="c">M</th>
+                        <th className="c">L</th>
+                        <th className="c">XL</th>
+                        <th className="c">2XL</th>
+                        <th className="r">JML</th>
+                        <th className="r">Harga</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {previewMatrixRows.map((row) => {
+                        const extras = Object.entries(row.extraSizes)
+                          .filter(([, q]) => q > 0)
+                          .map(([sz, q]) => `${sz}:${q}`)
+                          .join(" ");
+                        return (
+                          <tr key={row.key}>
+                            <td>
+                              <strong>{row.artikel}</strong>
+                              <div className="faint" style={{ fontSize: 10.5 }}>
+                                {row.namaBarang}
+                                {extras ? ` (${extras})` : ""}
+                              </div>
+                            </td>
+                            <td className="c">{row.warna || "-"}</td>
+                            <td className="c tabular">{row.qtyS || ""}</td>
+                            <td className="c tabular">{row.qtyM || ""}</td>
+                            <td className="c tabular">{row.qtyL || ""}</td>
+                            <td className="c tabular">{row.qtyXL || ""}</td>
+                            <td className="c tabular">{row.qty2XL || ""}</td>
+                            <td className="r tabular"><strong>{formatNumber(row.jml)}</strong></td>
+                            <td className="r tabular">{row.harga > 0 ? formatNumber(row.harga) : "-"}</td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+
+                <div style={{ fontSize: 12, display: "flex", flexDirection: "column", gap: 2 }}>
+                  <div className="row-between">
+                    <span className="muted">Subtotal ({formatNumber(previewMatrixRows.reduce((s, r) => s + r.jml, 0))} pcs)</span>
+                    <strong className="tabular">{formatRupiah(previewGrossTotal)}</strong>
+                  </div>
+                  {previewDiscountInfo.discountAmount > 0 && (
+                    <div className="row-between">
+                      <span className="muted">Discount ({previewDiscountInfo.label})</span>
+                      <span className="tabular" style={{ color: "var(--red)" }}>
+                        -{formatRupiah(previewDiscountInfo.discountAmount)}
+                      </span>
+                    </div>
+                  )}
+                  <div className="row-between">
+                    <strong>NETTO</strong>
+                    <strong className="tabular" style={{ color: "var(--emerald)" }}>
+                      {formatRupiah(previewDiscountInfo.nettoAmount)}
+                    </strong>
+                  </div>
+                  <div className="faint" style={{ fontSize: 11, fontStyle: "italic" }}>
+                    Terbilang: {terbilangRupiah(previewDiscountInfo.nettoAmount)}
+                  </div>
                 </div>
               </div>
             )}

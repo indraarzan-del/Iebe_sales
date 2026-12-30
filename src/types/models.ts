@@ -11,7 +11,7 @@ export type EntryStatus = "ACTUAL" | "PRJ";
 export type StockBucket = "REGULAR" | "NEW";
 export type ProductCategory = "SP" | "H1" | "COUNTER" | "NEW_PRODUCT";
 
-export const GARMENT_SIZES = ["S", "M", "L", "2XL", "3XL", "4XL", "5XL"] as const;
+export const GARMENT_SIZES = ["S", "M", "L", "XL", "2XL", "3XL", "4XL", "5XL"] as const;
 export type GarmentSize = (typeof GARMENT_SIZES)[number];
 
 export type MovementType =
@@ -35,7 +35,8 @@ export type KasirTab =
   | "ANALYTICS"
   | "SPG_HOME"
   | "DAILY"
-  | "GUDANG_HOME";
+  | "GUDANG_HOME"
+  | "ARTICLES";
 
 export interface SyncState {
   status: SyncStatus;
@@ -171,6 +172,27 @@ export interface DiscountScheme {
   updatedByEmail: string;
 }
 
+export type ArticleSource = "MANUAL" | "IMPORT" | "AUTO_SKU";
+
+export interface ArticleMaster {
+  id: string;
+  userId: string;
+  articleCode: string;
+  namaBarang: string;
+  categoryCode: string;
+  categoryName: string;
+  colorCode: string;
+  colorName: string;
+  hargaDefault: number;
+  hargaModal?: number;
+  sizes: string[];
+  archived: boolean;
+  source: ArticleSource;
+  updatedByEmail?: string;
+  createdAtMs: number;
+  updatedAtMs: number;
+}
+
 export interface StockMovementItemDraft {
   id: string;
   category: ProductCategory;
@@ -180,6 +202,13 @@ export interface StockMovementItemDraft {
   includeCategoryMetadata: boolean;
   qtyText: string;
   priceText: string;
+  articleCode?: string;
+  namaBarang?: string;
+  categoryCode?: string;
+  categoryName?: string;
+  colorCode?: string;
+  colorName?: string;
+  itemNote?: string;
 }
 
 export interface DailySaleItemDraft {
@@ -347,6 +376,7 @@ export function normalizeGarmentSize(raw?: string | null): GarmentSize | "" {
     S: "S",
     M: "M",
     L: "L",
+    XL: "XL",
     "2XL": "2XL",
     XXL: "2XL",
     "3XL": "3XL",
