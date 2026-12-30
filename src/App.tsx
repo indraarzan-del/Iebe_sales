@@ -13,10 +13,12 @@ import {
   FileSpreadsheet,
   Home,
   LayoutDashboard,
+  LogOut,
   Menu,
   Moon,
   Package,
   Receipt,
+  RefreshCw,
   Settings,
   Sun,
   Warehouse,
@@ -294,14 +296,22 @@ function AuthenticatedWorkspace({
         { id: "ARTICLES", label: "Artikel", icon: <Database size={18} /> },
       ];
     }
+    if (session.role === "OWNER") {
+      return [
+        { id: "DASHBOARD", label: "Dashboard", icon: <LayoutDashboard size={18} /> },
+        { id: "SHEET", label: "Sheet", icon: <FileSpreadsheet size={18} /> },
+        { id: "ANALYTICS", label: "Analitik", icon: <BarChart3 size={18} /> },
+        { id: "GUDANG_HOME", label: "Gudang", icon: <Warehouse size={18} /> },
+        { id: "INVENTORY", label: "Inventori", icon: <Package size={18} /> },
+        { id: "ARTICLES", label: "Artikel", icon: <Database size={18} /> },
+        { id: "DAILY", label: "Input Jual", icon: <Receipt size={18} /> },
+      ];
+    }
+    // Safe fallback menu if role string is unrecognized/pending
     return [
-      { id: "DASHBOARD", label: "Dashboard", icon: <LayoutDashboard size={18} /> },
-      { id: "SHEET", label: "Sheet", icon: <FileSpreadsheet size={18} /> },
-      { id: "ANALYTICS", label: "Analitik", icon: <BarChart3 size={18} /> },
-      { id: "GUDANG_HOME", label: "Gudang", icon: <Warehouse size={18} /> },
-      { id: "INVENTORY", label: "Inventori", icon: <Package size={18} /> },
-      { id: "ARTICLES", label: "Artikel", icon: <Database size={18} /> },
+      { id: "SPG_HOME", label: "Beranda", icon: <Home size={18} /> },
       { id: "DAILY", label: "Input Jual", icon: <Receipt size={18} /> },
+      { id: "INVENTORY", label: "Inventori", icon: <Package size={18} /> },
     ];
   }, [session, previewMode]);
 
@@ -328,16 +338,97 @@ function AuthenticatedWorkspace({
 
   if (resolving || !session) {
     return (
-      <div className="auth-page">
-        <div className="auth-card" style={{ textAlign: "center" }}>
-          <div className="brand-mark brand-mark-hero">
-            <img src="./icons/iebe-logo.png" alt="Logo ie-be" />
-          </div>
-          <strong>Memverifikasi Akses Workspace...</strong>
-          <div className="muted" style={{ fontSize: 13 }}>
-            Menghubungkan akun {user.email} ke database IE-BE Sales.
-          </div>
+      <div className="app-shell">
+        <div className="app-main-wrap">
+          <header className="app-topbar">
+            <div className="topbar-left">
+              <div className="brand-mark brand-mark-sm topbar-brand-hide-xs">
+                <img src="./icons/iebe-logo.png" alt="Logo ie-be" />
+              </div>
+              <div style={{ minWidth: 0, flex: 1 }}>
+                <div className="topbar-title">IE-BE Sales</div>
+                <div className="faint topbar-sub">
+                  {user.email || "Memuat sesi..."}
+                </div>
+              </div>
+            </div>
+            <div className="topbar-actions">
+              <button
+                type="button"
+                className="btn btn-sm btn-soft-emerald"
+                onClick={() => setRetryCounter((c) => c + 1)}
+              >
+                <RefreshCw size={14} />
+                Refresh
+              </button>
+              <button
+                type="button"
+                className="btn-icon"
+                onClick={onToggleTheme}
+                aria-label="Ubah Tema"
+              >
+                {theme === "dark" ? <Sun size={17} /> : <Moon size={17} />}
+              </button>
+            </div>
+          </header>
+
+          <main className="app-content">
+            <div className="card" style={{ textAlign: "center", maxWidth: 460, margin: "24px auto", width: "100%", display: "flex", flexDirection: "column", gap: 12 }}>
+              <div className="brand-mark brand-mark-hero">
+                <img src="./icons/iebe-logo.png" alt="Logo ie-be" />
+              </div>
+              <strong>Memverifikasi Akses Workspace...</strong>
+              <div className="muted" style={{ fontSize: 13 }}>
+                Menghubungkan akun {user.email} ke database IE-BE Sales. Jika terlalu lama, tekan tombol Refresh Role di bawah.
+              </div>
+              <div className="row-gap" style={{ justifyContent: "center", gap: 8 }}>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  onClick={() => setRetryCounter((c) => c + 1)}
+                >
+                  <RefreshCw size={15} />
+                  Muat Ulang Role
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-soft-danger"
+                  onClick={onSignOut}
+                >
+                  <LogOut size={15} />
+                  Keluar
+                </button>
+              </div>
+            </div>
+          </main>
         </div>
+
+        <nav className="mobile-bottom-nav" aria-label="Navigasi Dasar">
+          <button
+            type="button"
+            className="bottom-nav-btn active"
+            onClick={() => setRetryCounter((c) => c + 1)}
+          >
+            <RefreshCw size={18} />
+            <span>Refresh Role</span>
+          </button>
+          <button
+            type="button"
+            className="bottom-nav-btn"
+            onClick={onToggleTheme}
+          >
+            {theme === "dark" ? <Sun size={18} /> : <Moon size={18} />}
+            <span>{theme === "dark" ? "Terang" : "Gelap"}</span>
+          </button>
+          <button
+            type="button"
+            className="bottom-nav-btn"
+            onClick={onSignOut}
+          >
+            <LogOut size={18} />
+            <span>Keluar</span>
+          </button>
+        </nav>
       </div>
     );
   }
@@ -477,13 +568,13 @@ function AuthenticatedWorkspace({
           <div className="topbar-left">
             <button
               type="button"
-              className="btn-icon mobile-only"
+              className="btn-icon mobile-only topbar-menu-btn"
               onClick={() => setMobileDrawerOpen(true)}
               aria-label="Buka menu navigasi"
             >
-              <Menu size={18} />
+              <Menu size={20} />
             </button>
-            <div className="brand-mark brand-mark-sm mobile-only">
+            <div className="brand-mark brand-mark-sm mobile-only topbar-brand-hide-xs">
               <img src="./icons/iebe-logo.png" alt="Logo ie-be" />
             </div>
             <div style={{ minWidth: 0, flex: 1 }}>
@@ -509,7 +600,9 @@ function AuthenticatedWorkspace({
                 Keluar Preview
               </button>
             )}
-            <SyncStatusBadge syncState={syncState} />
+            <div className="topbar-sync-slot">
+              <SyncStatusBadge syncState={syncState} />
+            </div>
             <button
               type="button"
               className="btn-icon mobile-only"
@@ -753,24 +846,35 @@ function AuthenticatedWorkspace({
                   type="button"
                   className="btn btn-sm"
                   style={{ flex: 1 }}
-                  onClick={onToggleTheme}
+                  onClick={() => {
+                    setMobileDrawerOpen(false);
+                    setRetryCounter((c) => c + 1);
+                  }}
                 >
-                  {theme === "dark" ? <Sun size={14} /> : <Moon size={14} />}
-                  {theme === "dark" ? "Terang" : "Gelap"}
+                  <RefreshCw size={14} />
+                  Refresh Role
                 </button>
                 <button
                   type="button"
                   className="btn btn-sm"
                   style={{ flex: 1 }}
-                  onClick={() => {
-                    setMobileDrawerOpen(false);
-                    setSettingsOpen(true);
-                  }}
+                  onClick={onToggleTheme}
                 >
-                  <Settings size={14} />
-                  Setelan
+                  {theme === "dark" ? <Sun size={14} /> : <Moon size={14} />}
+                  {theme === "dark" ? "Terang" : "Gelap"}
                 </button>
               </div>
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => {
+                  setMobileDrawerOpen(false);
+                  setSettingsOpen(true);
+                }}
+              >
+                <Settings size={14} />
+                Setelan & Akun
+              </button>
             </div>
           </aside>
         </div>
