@@ -26,7 +26,7 @@ import { SettingsModal } from "./components/SettingsModal";
 import { StockMovementModal, type StockModalConfig } from "./components/StockMovementModal";
 import { StoreManagementModal } from "./components/StoreManagementModal";
 import { SyncStatusBadge, SyncStatusBanner } from "./components/SyncStatusBanner";
-import { firebaseAuth, googleProvider } from "./firebase/config";
+import { FIREBASE_CONFIG, firebaseAuth, googleProvider } from "./firebase/config";
 import { AnalyticsPage } from "./pages/AnalyticsPage";
 import { DailySalesPage } from "./pages/DailySalesPage";
 import { DashboardPage } from "./pages/DashboardPage";
@@ -653,7 +653,14 @@ export function App() {
 
   useEffect(() => {
     getRedirectResult(firebaseAuth).catch((err) => {
-      if (err instanceof Error && err.message) setAuthError(err.message);
+      const code = (err as { code?: string })?.code ?? "";
+      if (code === "auth/unauthorized-domain") {
+        setAuthError(
+          `Domain "${window.location.hostname}" belum terdaftar di Authorized domains Firebase (${FIREBASE_CONFIG.projectId} / ${FIREBASE_CONFIG.authDomain}). Tambahkan domain ini di Authentication → Settings → Authorized domains.`
+        );
+      } else if (err instanceof Error && err.message) {
+        setAuthError(err.message);
+      }
     });
     return onAuthStateChanged(firebaseAuth, (u) => {
       setUser(u);
@@ -684,7 +691,11 @@ export function App() {
         await signInWithRedirect(firebaseAuth, googleProvider);
         return;
       }
-      if (code !== "auth/popup-closed-by-user") {
+      if (code === "auth/unauthorized-domain") {
+        setAuthError(
+          `Domain "${window.location.hostname}" belum terdaftar di Authorized domains Firebase (${FIREBASE_CONFIG.projectId} / ${FIREBASE_CONFIG.authDomain}). Tambahkan domain ini di Authentication → Settings → Authorized domains.`
+        );
+      } else if (code !== "auth/popup-closed-by-user") {
         setAuthError(err instanceof Error ? err.message : "Gagal masuk dengan Google.");
       }
     } finally {
