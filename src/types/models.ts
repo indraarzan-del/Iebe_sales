@@ -36,6 +36,7 @@ export type KasirTab =
   | "SPG_HOME"
   | "DAILY"
   | "GUDANG_HOME"
+  | "INVENTORY"
   | "ARTICLES";
 
 export interface SyncState {
@@ -72,6 +73,9 @@ export interface StoreOutlet {
   userId: string;
   channel: SalesChannel;
   name: string;
+  storeCode?: string;
+  address?: string;
+  expeditionDefault?: string;
   spgName: string;
   city: string;
   contactEmail: string;
@@ -82,6 +86,41 @@ export interface StoreOutlet {
   targetRevenue: number;
   targetQty: number;
   active: boolean;
+  updatedAtMs?: number;
+}
+
+export interface StoreAddressMeta {
+  storeId: string;
+  storeCode: string;
+  storeName: string;
+  group: SalesChannel;
+  address: string;
+  city: string;
+  expeditionDefault: string;
+  updatedAtMs: number;
+}
+
+export type InventoryLocationType = "HO" | "STORE";
+
+export interface InventoryOpnameRecord {
+  id: string;
+  userId: string;
+  locationType: InventoryLocationType;
+  storeId: string;
+  storeName: string;
+  dateKey: string;
+  sku: string;
+  articleCode: string;
+  categoryCode: string;
+  colorCode: string;
+  size: GarmentSize | "";
+  systemQty: number;
+  actualQty: number;
+  variance: number;
+  reason: string;
+  actorEmail: string;
+  createdAtMs: number;
+  updatedAtMs: number;
 }
 
 export interface MonthlySheetRow {

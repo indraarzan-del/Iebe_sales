@@ -14,6 +14,7 @@ import {
   Home,
   LayoutDashboard,
   Moon,
+  Package,
   Receipt,
   Settings,
   Sun,
@@ -33,12 +34,17 @@ import { ArticlesPage } from "./pages/ArticlesPage";
 import { DailySalesPage } from "./pages/DailySalesPage";
 import { DashboardPage } from "./pages/DashboardPage";
 import { GudangHomePage } from "./pages/GudangHomePage";
+import { InventoryPage } from "./pages/InventoryPage";
 import { SheetPage } from "./pages/SheetPage";
 import { SpgHomePage } from "./pages/SpgHomePage";
 import {
   subscribeArticles,
   type ArticleSyncMode,
 } from "./services/articleRepository";
+import {
+  subscribeInventoryOpnames,
+  type InventorySyncMode,
+} from "./services/inventoryRepository";
 import {
   approveOrRejectReturn,
   confirmOrRejectShipmentReceipt,
@@ -49,12 +55,14 @@ import {
   subscribeStockMovements,
   subscribeStores,
 } from "./services/kasirRepository";
+import { mergeStoresWithAddressCache } from "./services/storeAddressService";
 import {
   SPG_LOCKED_YEAR,
   type ArticleMaster,
   type ChannelFilter,
   type DailySaleEntry,
   type DiscountScheme,
+  type InventoryOpnameRecord,
   type KasirTab,
   type MovementStatus,
   type SalesChannel,
@@ -138,6 +146,9 @@ function AuthenticatedWorkspace({
   const [articles, setArticles] = useState<ArticleMaster[]>([]);
   const [articleSyncMode, setArticleSyncMode] = useState<ArticleSyncMode>("CACHE");
   const [articleSyncDetail, setArticleSyncDetail] = useState("Memuat database artikel...");
+  const [opnames, setOpnames] = useState<InventoryOpnameRecord[]>([]);
+  const [opnameSyncMode, setOpnameSyncMode] = useState<InventorySyncMode>("CACHE");
+  const [opnameSyncDetail, setOpnameSyncDetail] = useState("Memuat riwayat stock opname...");
   const [syncState, setSyncState] = useState<SyncState>({
     status: "LOADING",
     detail: "Menghubungkan ke Firestore...",
@@ -232,6 +243,11 @@ function AuthenticatedWorkspace({
       setArticleSyncMode(mode);
       setArticleSyncDetail(detail);
     });
+    const uOpnames = subscribeInventoryOpnames(ownerUid, (list, mode, detail) => {
+      setOpnames(list);
+      setOpnameSyncMode(mode);
+      setOpnameSyncDetail(detail);
+    });
 
     return () => {
       uProfile();
@@ -240,6 +256,7 @@ function AuthenticatedWorkspace({
       uSales();
       uDiscounts();
       uArticles();
+      uOpnames();
     };
   }, [session, retryCounter]);
 
@@ -253,6 +270,7 @@ function AuthenticatedWorkspace({
     if (session.role === "GUDANG" || (session.role === "OWNER" && previewMode === "GUDANG")) {
       return [
         { id: "GUDANG_HOME", label: "Gudang HO", icon: <Warehouse size={18} /> },
+        { id: "INVENTORY", label: "Inventori", icon: <Package size={18} /> },
         { id: "ARTICLES", label: "Artikel", icon: <Database size={18} /> },
       ];
     }
@@ -260,6 +278,7 @@ function AuthenticatedWorkspace({
       return [
         { id: "SPG_HOME", label: "Beranda SPG", icon: <Home size={18} /> },
         { id: "DAILY", label: "Input Jual", icon: <Receipt size={18} /> },
+        { id: "INVENTORY", label: "Inventori", icon: <Package size={18} /> },
       ];
     }
     if (session.role === "SPV") {
@@ -268,6 +287,7 @@ function AuthenticatedWorkspace({
         { id: "DASHBOARD", label: "Dashboard", icon: <LayoutDashboard size={18} /> },
         { id: "DAILY", label: "Input Jual", icon: <Receipt size={18} /> },
         { id: "GUDANG_HOME", label: "Gudang", icon: <Warehouse size={18} /> },
+        { id: "INVENTORY", label: "Inventori", icon: <Package size={18} /> },
         { id: "ARTICLES", label: "Artikel", icon: <Database size={18} /> },
       ];
     }
@@ -276,6 +296,7 @@ function AuthenticatedWorkspace({
       { id: "SHEET", label: "Sheet", icon: <FileSpreadsheet size={18} /> },
       { id: "ANALYTICS", label: "Analitik", icon: <BarChart3 size={18} /> },
       { id: "GUDANG_HOME", label: "Gudang", icon: <Warehouse size={18} /> },
+      { id: "INVENTORY", label: "Inventori", icon: <Package size={18} /> },
       { id: "ARTICLES", label: "Artikel", icon: <Database size={18} /> },
       { id: "DAILY", label: "Input Jual", icon: <Receipt size={18} /> },
     ];
@@ -488,6 +509,7 @@ function AuthenticatedWorkspace({
               stores={stores}
               dailySales={dailySales}
               stockMovements={stockMovements}
+              articles={articles}
               monthlyRows={monthlyRows}
               profile={profile}
               selectedYear={selectedYear}
@@ -502,6 +524,7 @@ function AuthenticatedWorkspace({
               onApproveReturn={handleApproveReturn}
               onEditReturn={(mov) => setStockModalConfig({ kind: "EDIT_MOVEMENT", movement: mov })}
               previewMode={previewMode}
+              onNotify={notify}
               onSwitchPreview={
                 session.role === "OWNER"
                   ? (target) => {
@@ -548,6 +571,20 @@ function AuthenticatedWorkspace({
               profile={profile}
               onOpenStockModal={(cfg) => setStockModalConfig(cfg)}
               onOpenArticles={() => setActiveTab("ARTICLES")}
+              onNotify={notify}
+            />
+          )}
+
+          {activeTab === "INVENTORY" && (
+            <InventoryPage
+              ownerUid={ownerUid}
+              role={session.role}
+              stores={stores}
+              stockMovements={stockMovements}
+              articles={articles}
+              opnames={opnames}
+              opnameSyncMode={opnameSyncMode}
+              opnameSyncDetail={opnameSyncDetail}
               onNotify={notify}
             />
           )}
@@ -637,6 +674,7 @@ function AuthenticatedWorkspace({
           stores={stores}
           onClose={() => setStoreManagerChannel(null)}
           onNotify={notify}
+          onAddressUpdated={() => setStores((prev) => mergeStoresWithAddressCache(ownerUid, prev))}
         />
       )}
 

@@ -1,0 +1,695 @@
+import {
+  ClipboardCheck,
+  Download,
+  FileSpreadsheet,
+  Package,
+  Search,
+  Trash2,
+  Warehouse,
+  X,
+} from "lucide-react";
+import { useMemo, useState } from "react";
+import type {
+  ArticleMaster,
+  GarmentSize,
+  InventoryLocationType,
+  InventoryOpnameRecord,
+  StockMovement,
+  StoreOutlet,
+  WarehouseStockStatus,
+  WorkspaceRole,
+} from "../types/models";
+import { GARMENT_SIZES, channelDisplayName } from "../types/models";
+import {
+  deleteOpnameRecord,
+  saveOpnameAdjustment,
+  type InventorySyncMode,
+} from "../services/inventoryRepository";
+import {
+  computeInventorySizeMatrix,
+  downloadInventoryCsv,
+  downloadInventoryExcel,
+  downloadOpnameTemplateCsv,
+  getSizeQtyFromRow,
+  type InventorySizeMatrixRow,
+} from "../utils/inventory";
+import { formatDateDisplay, formatNumber, todayDateKey } from "../utils/formatters";
+
+interface InventoryPageProps {
+  ownerUid: string;
+  role: WorkspaceRole;
+  stores: StoreOutlet[];
+  stockMovements: StockMovement[];
+  articles: ArticleMaster[];
+  opnames: InventoryOpnameRecord[];
+  opnameSyncMode: InventorySyncMode;
+  opnameSyncDetail: string;
+  onNotify: (msg: string, kind?: "success" | "error") => void;
+}
+
+export function InventoryPage({
+  ownerUid,
+  role,
+  stores,
+  stockMovements,
+  articles,
+  opnames,
+  opnameSyncMode,
+  opnameSyncDetail,
+  onNotify,
+}: InventoryPageProps) {
+  const canOpname = role === "OWNER" || role === "SPV" || role === "GUDANG";
+  const [tab, setTab] = useState<InventoryLocationType>(role === "SPG" ? "STORE" : "HO");
+  const [groupFilter, setGroupFilter] = useState<"ALL" | "RAMAYANA" | "MATAHARI">("ALL");
+  const [storeFilter, setStoreFilter] = useState("ALL");
+  const [catFilter, setCatFilter] = useState("ALL");
+  const [colorFilter, setColorFilter] = useState("ALL");
+  const [statusFilter, setStatusFilter] = useState<"ALL" | WarehouseStockStatus>("ALL");
+  const [searchText, setSearchText] = useState("");
+
+  // Stock Opname Modal
+  const [opnameOpen, setOpnameOpen] = useState(false);
+  const [opLoc, setOpLoc] = useState<InventoryLocationType>("HO");
+  const [opStoreId, setOpStoreId] = useState("HO");
+  const [opDate, setOpDate] = useState(todayDateKey());
+  const [opSku, setOpSku] = useState("");
+  const [opSize, setOpSize] = useState<GarmentSize>("L");
+  const [opSysQty, setOpSysQty] = useState(0);
+  const [opActualQty, setOpActualQty] = useState("0");
+  const [opReason, setOpReason] = useState("");
+  const [opBusy, setOpBusy] = useState(false);
+
+  const matrix = useMemo(
+    () =>
+      computeInventorySizeMatrix({
+        movements: stockMovements,
+        opnames,
+        stores,
+        articles,
+      }),
+    [stockMovements, opnames, stores, articles]
+  );
+
+  const activeRowsSource = tab === "HO" ? matrix.warehouseRows : matrix.storeRows;
+
+  const uniqueCategories = useMemo(
+    () => Array.from(new Set(activeRowsSource.map((r) => r.categoryName).filter(Boolean))).sort(),
+    [activeRowsSource]
+  );
+  const uniqueColors = useMemo(
+    () => Array.from(new Set(activeRowsSource.map((r) => r.colorName).filter((c) => c && c !== "-"))).sort(),
+    [activeRowsSource]
+  );
+
+  const filteredRows = useMemo(() => {
+    const q = searchText.trim().toLowerCase();
+    return activeRowsSource.filter((r) => {
+      if (tab === "STORE" && groupFilter !== "ALL" && r.groupLabel !== groupFilter) return false;
+      if (tab === "STORE" && storeFilter !== "ALL" && r.storeId !== storeFilter) return false;
+      if (catFilter !== "ALL" && r.categoryName !== catFilter) return false;
+      if (colorFilter !== "ALL" && r.colorName !== colorFilter) return false;
+      if (statusFilter !== "ALL" && r.status !== statusFilter) return false;
+      if (q) {
+        const hay = `${r.articleCode} ${r.namaBarang} ${r.colorName} ${r.categoryName} ${r.storeName}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [activeRowsSource, tab, groupFilter, storeFilter, catFilter, colorFilter, statusFilter, searchText]);
+
+  const totals = useMemo(() => {
+    return filteredRows.reduce(
+      (acc, r) => ({
+        totalQty: acc.totalQty + r.totalQty,
+        lowOrMinus: acc.lowOrMinus + (r.status === "Menipis" || r.status === "Minus" || r.status === "Habis" ? 1 : 0),
+        minusCount: acc.minusCount + (r.status === "Minus" ? 1 : 0),
+        inTransit: acc.inTransit + r.inTransitQty,
+        qtyS: acc.qtyS + r.qtyS,
+        qtyM: acc.qtyM + r.qtyM,
+        qtyL: acc.qtyL + r.qtyL,
+        qtyXL: acc.qtyXL + r.qtyXL,
+        qty2XL: acc.qty2XL + r.qty2XL,
+        extra: acc.extra + r.qty3XL + r.qty4XL + r.qty5XL,
+      }),
+      { totalQty: 0, lowOrMinus: 0, minusCount: 0, inTransit: 0, qtyS: 0, qtyM: 0, qtyL: 0, qtyXL: 0, qty2XL: 0, extra: 0 }
+    );
+  }, [filteredRows]);
+
+  const openOpnameForRow = (row?: InventorySizeMatrixRow) => {
+    if (row) {
+      setOpLoc(row.locationType);
+      setOpStoreId(row.locationType === "HO" ? "HO" : row.storeId);
+      setOpSku(`${row.articleCode}${row.colorCode}`);
+      const defaultSize: GarmentSize = "L";
+      setOpSize(defaultSize);
+      const sq = getSizeQtyFromRow(row, defaultSize);
+      setOpSysQty(sq);
+      setOpActualQty(String(Math.max(0, sq)));
+    } else {
+      setOpLoc(tab);
+      setOpStoreId(tab === "HO" ? "HO" : stores.find((s) => s.active)?.id || "");
+      setOpSku("");
+      setOpSize("L");
+      setOpSysQty(0);
+      setOpActualQty("0");
+    }
+    setOpDate(todayDateKey());
+    setOpReason("");
+    setOpnameOpen(true);
+  };
+
+  const handleSaveOpname = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const stObj = stores.find((s) => s.id === opStoreId);
+    setOpBusy(true);
+    try {
+      const res = await saveOpnameAdjustment(ownerUid, {
+        locationType: opLoc,
+        storeId: opLoc === "HO" ? "HO" : opStoreId,
+        storeName: opLoc === "HO" ? "Gudang HO (Pusat)" : stObj?.name || opStoreId,
+        dateKey: opDate,
+        sku: opSku,
+        size: opSize,
+        systemQty: opSysQty,
+        actualQty: Number(opActualQty) || 0,
+        reason: opReason,
+      });
+      setOpnameOpen(false);
+      onNotify(
+        res.mode === "LOCAL_FALLBACK"
+          ? `Stock Opname tersimpan lokal (selisih ${res.record.variance >= 0 ? "+" : ""}${res.record.variance} pcs).`
+          : `Stock Opname tersimpan ke Firestore (selisih ${res.record.variance >= 0 ? "+" : ""}${res.record.variance} pcs).`,
+        "success"
+      );
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : "Gagal menyimpan Stock Opname.", "error");
+    } finally {
+      setOpBusy(false);
+    }
+  };
+
+  const handleDeleteOpname = async (rec: InventoryOpnameRecord) => {
+    if (!window.confirm(`Hapus catatan Stock Opname ${rec.sku} (${rec.size || "-"})?`)) return;
+    await deleteOpnameRecord(ownerUid, rec.id);
+    onNotify("Catatan Stock Opname dihapus.", "success");
+  };
+
+  const scopeLabel = tab === "HO" ? "gudang_ho" : "stok_toko";
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+      {/* Header */}
+      <div className="card">
+        <div className="row-between">
+          <div>
+            <div className="row-gap">
+              <Package size={20} color="var(--emerald)" />
+              <h2 style={{ margin: 0, fontSize: 18 }}>Inventori per Ukuran & Stock Opname</h2>
+              <span
+                className={`badge ${
+                  opnameSyncMode === "FIRESTORE"
+                    ? "badge-emerald"
+                    : opnameSyncMode === "CACHE"
+                    ? "badge-indigo"
+                    : "badge-amber"
+                }`}
+                title={opnameSyncDetail}
+              >
+                {opnameSyncMode === "FIRESTORE"
+                  ? "Firestore Live"
+                  : opnameSyncMode === "CACHE"
+                  ? "Cache Offline"
+                  : "Fallback Lokal"}
+              </span>
+            </div>
+            <div className="muted" style={{ fontSize: 12.5, marginTop: 3 }}>
+              Pemisahan saldo Gudang Pusat & Cabang per ukuran (S, M, L, XL, 2XL, 3XL–5XL), pantau in-transit & selisih opname.
+            </div>
+          </div>
+
+          <div className="row-gap">
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => {
+                downloadOpnameTemplateCsv(filteredRows, scopeLabel);
+                onNotify("Template Stock Opname CSV (UTF-8 BOM) diunduh.", "success");
+              }}
+            >
+              <Download size={14} />
+              Template Opname
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => {
+                downloadInventoryCsv(filteredRows, scopeLabel);
+                onNotify("Data inventori CSV (UTF-8 BOM) diunduh.", "success");
+              }}
+            >
+              <Download size={14} />
+              Export CSV
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={async () => {
+                await downloadInventoryExcel(filteredRows, scopeLabel);
+                onNotify("Data inventori Excel (.xlsx) diunduh.", "success");
+              }}
+            >
+              <FileSpreadsheet size={14} />
+              Export Excel
+            </button>
+            {canOpname && (
+              <button type="button" className="btn btn-sm btn-primary" onClick={() => openOpnameForRow()}>
+                <ClipboardCheck size={14} />
+                Input Stock Opname
+              </button>
+            )}
+          </div>
+        </div>
+
+        <div className="chip-row" style={{ marginTop: 12 }}>
+          <button
+            type="button"
+            className={`chip-btn ${tab === "HO" ? "active" : ""}`}
+            onClick={() => setTab("HO")}
+          >
+            <Warehouse size={14} />
+            Gudang Pusat (HO) ({matrix.warehouseRows.length})
+          </button>
+          <button
+            type="button"
+            className={`chip-btn ${tab === "STORE" ? "active-indigo" : ""}`}
+            onClick={() => setTab("STORE")}
+          >
+            <Package size={14} />
+            Stok Toko / Cabang ({matrix.storeRows.length})
+          </button>
+        </div>
+      </div>
+
+      {/* KPI Cards */}
+      <div className="grid-kpi">
+        <div className="card">
+          <div className="faint" style={{ fontSize: 11, fontWeight: 700 }}>TOTAL SALDO ({tab === "HO" ? "HO" : "TOKO"})</div>
+          <div className="tabular" style={{ fontSize: 22, fontWeight: 800, color: "var(--emerald)", marginTop: 4 }}>
+            {formatNumber(totals.totalQty)} pcs
+          </div>
+          <div className="faint" style={{ fontSize: 11 }}>
+            S:{totals.qtyS} · M:{totals.qtyM} · L:{totals.qtyL} · XL:{totals.qtyXL} · 2XL:{totals.qty2XL}
+            {totals.extra > 0 ? ` · 3–5XL:${totals.extra}` : ""}
+          </div>
+        </div>
+        <div className="card">
+          <div className="faint" style={{ fontSize: 11, fontWeight: 700 }}>IN-TRANSIT (PENDING SJ)</div>
+          <div className="tabular" style={{ fontSize: 22, fontWeight: 800, color: "var(--indigo)", marginTop: 4 }}>
+            {formatNumber(totals.inTransit)} pcs
+          </div>
+          <div className="faint" style={{ fontSize: 11 }}>
+            HO: {formatNumber(matrix.hoInTransitTotal)} · Toko: {formatNumber(matrix.storeInTransitTotal)}
+          </div>
+        </div>
+        <div className="card">
+          <div className="faint" style={{ fontSize: 11, fontWeight: 700 }}>VARIAN MENIPIS / MINUS</div>
+          <div className="tabular" style={{ fontSize: 22, fontWeight: 800, color: totals.minusCount > 0 ? "var(--red)" : "var(--amber)", marginTop: 4 }}>
+            {formatNumber(totals.lowOrMinus)}
+          </div>
+          <div className="faint" style={{ fontSize: 11 }}>
+            Minus: {totals.minusCount} varian
+          </div>
+        </div>
+      </div>
+
+      {/* Filters */}
+      <div className="card">
+        <div className="grid-3">
+          <div className="field-group">
+            <label className="field-label">Cari Artikel / Warna / Toko</label>
+            <div style={{ position: "relative" }}>
+              <Search size={14} style={{ position: "absolute", left: 10, top: 12, color: "var(--text-faint)" }} />
+              <input
+                type="search"
+                className="input"
+                style={{ paddingLeft: 32 }}
+                value={searchText}
+                onChange={(e) => setSearchText(e.target.value)}
+                placeholder="A1BP8006, WHITE..."
+              />
+            </div>
+          </div>
+
+          <div className="field-group">
+            <label className="field-label">Kategori</label>
+            <select className="select" value={catFilter} onChange={(e) => setCatFilter(e.target.value)}>
+              <option value="ALL">Semua Kategori</option>
+              {uniqueCategories.map((c) => (
+                <option key={c} value={c}>{c}</option>
+              ))}
+            </select>
+          </div>
+
+          <div className="field-group">
+            <label className="field-label">Warna</label>
+            <select className="select" value={colorFilter} onChange={(e) => setColorFilter(e.target.value)}>
+              <option value="ALL">Semua Warna</option>
+              {uniqueColors.map((c) => (
+                <option key={c} value={c}>{c}</option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        <div className="grid-3" style={{ marginTop: 10 }}>
+          {tab === "STORE" && (
+            <>
+              <div className="field-group">
+                <label className="field-label">Grup</label>
+                <select
+                  className="select"
+                  value={groupFilter}
+                  onChange={(e) => setGroupFilter(e.target.value as "ALL" | "RAMAYANA" | "MATAHARI")}
+                >
+                  <option value="ALL">Semua Grup</option>
+                  <option value="RAMAYANA">{channelDisplayName("RAMAYANA")}</option>
+                  <option value="MATAHARI">{channelDisplayName("MATAHARI")}</option>
+                </select>
+              </div>
+              <div className="field-group">
+                <label className="field-label">Toko / Cabang</label>
+                <select className="select" value={storeFilter} onChange={(e) => setStoreFilter(e.target.value)}>
+                  <option value="ALL">Semua Toko</option>
+                  {stores.filter((s) => s.active).map((s) => (
+                    <option key={s.id} value={s.id}>{s.name}</option>
+                  ))}
+                </select>
+              </div>
+            </>
+          )}
+          <div className="field-group">
+            <label className="field-label">Filter Status Stok</label>
+            <select
+              className="select"
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value as "ALL" | WarehouseStockStatus)}
+            >
+              <option value="ALL">Semua Status</option>
+              <option value="Aman">Aman (&gt;5)</option>
+              <option value="Menipis">Menipis (1–5)</option>
+              <option value="Habis">Habis (0)</option>
+              <option value="Minus">Minus (&lt;0)</option>
+            </select>
+          </div>
+        </div>
+      </div>
+
+      {/* Size Matrix Table */}
+      <div className="card">
+        <h3 style={{ margin: "0 0 10px", fontSize: 15 }}>
+          Rincian Stok per Ukuran ({filteredRows.length} baris)
+        </h3>
+        {filteredRows.length === 0 ? (
+          <div className="empty-state">Belum ada data inventori untuk filter ini.</div>
+        ) : (
+          <div className="table-wrap" style={{ maxHeight: 460, overflowY: "auto" }}>
+            <table className="data-table">
+              <thead>
+                <tr>
+                  {tab === "STORE" && <th>Toko / Grup</th>}
+                  <th>Artikel & Nama Barang</th>
+                  <th className="c">Warna</th>
+                  <th className="c">S</th>
+                  <th className="c">M</th>
+                  <th className="c">L</th>
+                  <th className="c">XL</th>
+                  <th className="c">2XL</th>
+                  <th className="c">3–5XL</th>
+                  <th className="r">In-Tr</th>
+                  <th className="r">Total</th>
+                  <th className="c">Status</th>
+                  {canOpname && <th className="r">Opname</th>}
+                </tr>
+              </thead>
+              <tbody>
+                {filteredRows.map((row) => {
+                  const extraQty = row.qty3XL + row.qty4XL + row.qty5XL;
+                  return (
+                    <tr key={row.rowKey}>
+                      {tab === "STORE" && (
+                        <td>
+                          <strong>{row.storeName}</strong>
+                          <div className="faint" style={{ fontSize: 10.5 }}>{row.groupLabel}</div>
+                        </td>
+                      )}
+                      <td>
+                        <strong>{row.articleCode}</strong>
+                        <div className="faint" style={{ fontSize: 11 }}>
+                          {row.namaBarang} · {row.categoryName}
+                        </div>
+                      </td>
+                      <td className="c">{row.colorName}</td>
+                      <td className="c tabular">{row.qtyS || "-"}</td>
+                      <td className="c tabular">{row.qtyM || "-"}</td>
+                      <td className="c tabular">{row.qtyL || "-"}</td>
+                      <td className="c tabular">{row.qtyXL || "-"}</td>
+                      <td className="c tabular">{row.qty2XL || "-"}</td>
+                      <td className="c tabular" title={`3XL:${row.qty3XL} 4XL:${row.qty4XL} 5XL:${row.qty5XL}`}>
+                        {extraQty || "-"}
+                      </td>
+                      <td className="r tabular" style={{ color: row.inTransitQty > 0 ? "var(--indigo)" : undefined }}>
+                        {row.inTransitQty > 0 ? row.inTransitQty : "-"}
+                      </td>
+                      <td className="r tabular">
+                        <strong>{formatNumber(row.totalQty)}</strong>
+                      </td>
+                      <td className="c">
+                        <span
+                          className={`badge ${
+                            row.status === "Aman"
+                              ? "badge-emerald"
+                              : row.status === "Menipis"
+                              ? "badge-amber"
+                              : "badge-red"
+                          }`}
+                        >
+                          {row.status}
+                        </span>
+                      </td>
+                      {canOpname && (
+                        <td className="r">
+                          <button
+                            type="button"
+                            className="btn btn-sm"
+                            onClick={() => openOpnameForRow(row)}
+                          >
+                            <ClipboardCheck size={13} />
+                          </button>
+                        </td>
+                      )}
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
+      {/* Opname History */}
+      {opnames.length > 0 && (
+        <div className="card">
+          <h3 style={{ margin: "0 0 10px", fontSize: 15 }}>
+            Riwayat Stock Opname & Penyesuaian ({opnames.length})
+          </h3>
+          <div className="table-wrap" style={{ maxHeight: 280, overflowY: "auto" }}>
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>Tanggal</th>
+                  <th>Lokasi</th>
+                  <th>SKU / Size</th>
+                  <th className="r">Sistem</th>
+                  <th className="r">Fisik</th>
+                  <th className="r">Selisih</th>
+                  <th>Alasan</th>
+                  {role === "OWNER" && <th className="r">Hapus</th>}
+                </tr>
+              </thead>
+              <tbody>
+                {opnames.slice(0, 60).map((rec) => (
+                  <tr key={rec.id}>
+                    <td>{formatDateDisplay(rec.dateKey)}</td>
+                    <td>{rec.storeName}</td>
+                    <td>
+                      <strong>{rec.sku}</strong> {rec.size ? `(${rec.size})` : ""}
+                    </td>
+                    <td className="r tabular">{rec.systemQty}</td>
+                    <td className="r tabular">{rec.actualQty}</td>
+                    <td
+                      className="r tabular"
+                      style={{
+                        fontWeight: 700,
+                        color: rec.variance === 0 ? undefined : rec.variance > 0 ? "var(--emerald)" : "var(--red)",
+                      }}
+                    >
+                      {rec.variance >= 0 ? `+${rec.variance}` : rec.variance}
+                    </td>
+                    <td>{rec.reason || "-"}</td>
+                    {role === "OWNER" && (
+                      <td className="r">
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-soft-danger"
+                          onClick={() => handleDeleteOpname(rec)}
+                        >
+                          <Trash2 size={13} />
+                        </button>
+                      </td>
+                    )}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* Opname Modal */}
+      {opnameOpen && (
+        <div className="modal-backdrop">
+          <div className="modal-card" style={{ maxWidth: 500 }}>
+            <div className="modal-header">
+              <strong>Input Stock Opname (Selisih Otomatis)</strong>
+              <button type="button" className="btn-icon" onClick={() => setOpnameOpen(false)} aria-label="Tutup">
+                <X size={16} />
+              </button>
+            </div>
+            <form onSubmit={handleSaveOpname}>
+              <div className="modal-body">
+                <div className="grid-2">
+                  <div className="field-group">
+                    <label className="field-label">Lokasi</label>
+                    <select
+                      className="select"
+                      value={opLoc}
+                      onChange={(e) => setOpLoc(e.target.value as InventoryLocationType)}
+                    >
+                      <option value="HO">Gudang Pusat (HO)</option>
+                      <option value="STORE">Toko / Cabang</option>
+                    </select>
+                  </div>
+                  <div className="field-group">
+                    <label className="field-label">Tanggal Opname</label>
+                    <input
+                      type="date"
+                      className="input"
+                      value={opDate}
+                      onChange={(e) => setOpDate(e.target.value)}
+                    />
+                  </div>
+                </div>
+                {opLoc === "STORE" && (
+                  <div className="field-group">
+                    <label className="field-label">Pilih Toko</label>
+                    <select
+                      className="select"
+                      value={opStoreId}
+                      onChange={(e) => setOpStoreId(e.target.value)}
+                    >
+                      {stores.filter((s) => s.active).map((s) => (
+                        <option key={s.id} value={s.id}>{s.name}</option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+                <div className="sku-size-row">
+                  <div className="field-group">
+                    <label className="field-label">SKU / Artikel</label>
+                    <input
+                      type="text"
+                      className="input"
+                      value={opSku}
+                      onChange={(e) => setOpSku(e.target.value.toUpperCase())}
+                      placeholder="Contoh: A1BP8006WHT"
+                      required
+                    />
+                  </div>
+                  <div className="field-group">
+                    <label className="field-label">Size</label>
+                    <select
+                      className="select"
+                      value={opSize}
+                      onChange={(e) => setOpSize(e.target.value as GarmentSize)}
+                    >
+                      {GARMENT_SIZES.map((sz) => (
+                        <option key={sz} value={sz}>{sz}</option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+                <div className="grid-3">
+                  <div className="field-group">
+                    <label className="field-label">Qty Sistem</label>
+                    <input
+                      type="number"
+                      className="input tabular"
+                      value={opSysQty}
+                      onChange={(e) => setOpSysQty(Number(e.target.value) || 0)}
+                    />
+                  </div>
+                  <div className="field-group">
+                    <label className="field-label">Qty Fisik</label>
+                    <input
+                      type="number"
+                      min={0}
+                      className="input tabular"
+                      value={opActualQty}
+                      onChange={(e) => setOpActualQty(e.target.value)}
+                    />
+                  </div>
+                  <div className="field-group">
+                    <label className="field-label">Selisih</label>
+                    <div
+                      className="input tabular"
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        fontWeight: 800,
+                        color:
+                          (Number(opActualQty) || 0) - opSysQty === 0
+                            ? undefined
+                            : (Number(opActualQty) || 0) - opSysQty > 0
+                            ? "var(--emerald)"
+                            : "var(--red)",
+                      }}
+                    >
+                      {((Number(opActualQty) || 0) - opSysQty) >= 0 ? "+" : ""}
+                      {(Number(opActualQty) || 0) - opSysQty}
+                    </div>
+                  </div>
+                </div>
+                <div className="field-group">
+                  <label className="field-label">Alasan / Catatan Selisih</label>
+                  <input
+                    type="text"
+                    className="input"
+                    value={opReason}
+                    onChange={(e) => setOpReason(e.target.value)}
+                    placeholder="Contoh: Hitung ulang rak / barang cacat / koreksi input"
+                  />
+                </div>
+              </div>
+              <div className="modal-footer">
+                <button type="button" className="btn" onClick={() => setOpnameOpen(false)}>Batal</button>
+                <button type="submit" className="btn btn-primary" disabled={opBusy}>
+                  {opBusy ? "Menyimpan..." : "Simpan Opname"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

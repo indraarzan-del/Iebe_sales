@@ -23,8 +23,10 @@ import { saveArticle } from "../services/articleRepository";
 import {
   saveStockMovementsBatch,
   saveStockMovementsToMultipleStores,
+  saveStoreAddressOnly,
   updateStockMovement,
 } from "../services/kasirRepository";
+import { resolveStoreAddressDisplay } from "../services/storeAddressService";
 import {
   buildSuratJalanPrintHtml,
   buildSuratJalanShareText,
@@ -43,6 +45,8 @@ import {
   todayDateKey,
 } from "../utils/formatters";
 import {
+  SKU_CATEGORY_MAP,
+  SKU_COLOR_MAP,
   aggregateSuratJalanRows,
   computeSuratJalanDiscount,
   findArticleForSku,
@@ -208,10 +212,16 @@ export function StockMovementModal({
   // PT. IWAK BANDENG (IE-BE) Surat Jalan print metadata
   const [sjCity, setSjCity] = useState("Bekasi");
   const [sjDestAddress, setSjDestAddress] = useState("");
+  const [sjExpedition, setSjExpedition] = useState("");
   const [sjDiscount, setSjDiscount] = useState("");
   const [sjMaker, setSjMaker] = useState("SYAEFUL");
   const [sjApprover, setSjApprover] = useState("JAJAT");
   const [sjSpg, setSjSpg] = useState("");
+  const [quickAddrOpen, setQuickAddrOpen] = useState(false);
+  const [quickAddrText, setQuickAddrText] = useState("");
+  const [quickAddrCity, setQuickAddrCity] = useState("");
+  const [quickAddrExp, setQuickAddrExp] = useState("");
+  const [quickAddrSaving, setQuickAddrSaving] = useState(false);
 
   const filteredStoresForKirim = useMemo(() => {
     const q = storeSearch.trim().toLowerCase();
@@ -411,10 +421,22 @@ export function StockMovementModal({
           : config.store
         : undefined;
 
-    const autoDestAddress = targetStoreObj?.city ? targetStoreObj.city : "";
+    const resolvedAddr = resolveStoreAddressDisplay(destLabel, targetStoreObj);
+    const autoDestAddress = resolvedAddr.addressLine;
+    const autoExpedition = resolvedAddr.expedition;
     const autoSpgName = targetStoreObj?.spgName ? targetStoreObj.spgName : "";
 
-    return { activeSj, sourceLabel, destLabel, fullNote, autoDestAddress, autoSpgName };
+    return {
+      activeSj,
+      sourceLabel,
+      destLabel,
+      fullNote,
+      autoDestAddress,
+      autoExpedition,
+      autoSpgName,
+      targetStoreObj,
+      hasMasterAddress: resolvedAddr.hasAddress,
+    };
   }, [
     config,
     multiStoreSjNumbers,
@@ -442,7 +464,41 @@ export function StockMovementModal({
     [sjDiscount, previewGrossTotal]
   );
 
+  const handleSaveQuickAddress = async () => {
+    const store = sjPreviewMeta.targetStoreObj;
+    if (!store) return;
+    if (!quickAddrText.trim() && !quickAddrCity.trim()) {
+      setErrorMsg("Isi minimal alamat atau kota toko.");
+      return;
+    }
+    setQuickAddrSaving(true);
+    setErrorMsg(null);
+    try {
+      const res = await saveStoreAddressOnly(ownerUid, {
+        store,
+        address: quickAddrText,
+        city: quickAddrCity,
+        expeditionDefault: quickAddrExp,
+      });
+      setSjDestAddress([quickAddrText.trim(), quickAddrCity.trim()].filter(Boolean).join(", "));
+      if (quickAddrExp.trim()) setSjExpedition(quickAddrExp.trim());
+      setQuickAddrOpen(false);
+      const msg = res.syncedToCloud
+        ? `Alamat ${store.name} tersimpan ke Master Toko.`
+        : `Alamat ${store.name} tersimpan di cache lokal.`;
+      if (onNotify) onNotify(msg, "success");
+      else onSaved(msg);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Gagal menyimpan alamat toko.");
+    } finally {
+      setQuickAddrSaving(false);
+    }
+  };
+
   const handlePrintSj = () => {
+    const effectiveExp = sjExpedition.trim() || sjPreviewMeta.autoExpedition;
+    const expNote = effectiveExp ? `Ekspedisi: ${effectiveExp}` : "";
+    const combinedNote = [sjPreviewMeta.fullNote, expNote].filter(Boolean).join(" · ");
     const html = buildSuratJalanPrintHtml({
       title: modalTitle,
       sjNumber: sjPreviewMeta.activeSj,
@@ -455,9 +511,10 @@ export function StockMovementModal({
       makerName: sjMaker.trim() || "SYAEFUL",
       approverName: sjApprover.trim() || "JAJAT",
       spgName: sjSpg.trim() || sjPreviewMeta.autoSpgName,
+      extraHeaderLine: effectiveExp ? `Expedisi: ${effectiveExp}` : "",
       items: previewItemsList,
       articles,
-      note: sjPreviewMeta.fullNote,
+      note: combinedNote,
       hideCategory,
     });
     printHtmlDocument(html);
@@ -1016,35 +1073,92 @@ export function StockMovementModal({
                     {item.sku.trim().length >= 3 && (() => {
                       const parsedInfo = parseSkuCode(item.sku);
                       const matchedArt = findArticleForSku(item.sku, articles);
+                      const showManualCatColor =
+                        !matchedArt &&
+                        ((parsedInfo.categoryCode && !parsedInfo.isKnownCategory) ||
+                          (parsedInfo.colorCode && !parsedInfo.isKnownColor));
                       return (
-                        <div className="row-between" style={{ gap: 8, flexWrap: "wrap", fontSize: 11.5 }}>
-                          <div className="row-gap" style={{ gap: 6, flexWrap: "wrap" }}>
-                            <span className={`badge ${matchedArt ? "badge-emerald" : "badge-indigo"}`}>
-                              <Sparkles size={11} />
-                              {matchedArt ? "Master SKU" : "Auto-Parse"}
-                            </span>
-                            <span className="muted">
-                              <strong>{matchedArt?.articleCode || parsedInfo.articleCode || item.sku.trim().toUpperCase()}</strong>
-                              {(matchedArt?.categoryName || parsedInfo.categoryName)
-                                ? ` · ${matchedArt?.categoryName || parsedInfo.categoryName}`
-                                : ""}
-                              {(matchedArt?.colorName || parsedInfo.colorName)
-                                ? ` · ${matchedArt?.colorName || parsedInfo.colorName}`
-                                : ""}
-                              {parsedInfo.size ? ` · ${parsedInfo.size}` : ""}
-                            </span>
+                        <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                          <div className="row-between" style={{ gap: 8, flexWrap: "wrap", fontSize: 11.5 }}>
+                            <div className="row-gap" style={{ gap: 6, flexWrap: "wrap" }}>
+                              <span className={`badge ${matchedArt ? "badge-emerald" : "badge-indigo"}`}>
+                                <Sparkles size={11} />
+                                {matchedArt ? "Master SKU" : "Auto-Parse"}
+                              </span>
+                              <span className="muted">
+                                <strong>{matchedArt?.articleCode || parsedInfo.articleCode || item.sku.trim().toUpperCase()}</strong>
+                                {(item.categoryName || matchedArt?.categoryName || parsedInfo.categoryName)
+                                  ? ` · ${item.categoryName || matchedArt?.categoryName || parsedInfo.categoryName}`
+                                  : ""}
+                                {(item.colorName || matchedArt?.colorName || parsedInfo.colorName)
+                                  ? ` · ${item.colorName || matchedArt?.colorName || parsedInfo.colorName}`
+                                  : ""}
+                                {parsedInfo.size ? ` · ${parsedInfo.size}` : ""}
+                              </span>
+                            </div>
+                            {!matchedArt && canQuickSaveArticle && (
+                              <button
+                                type="button"
+                                className="btn btn-sm"
+                                style={{ minHeight: 28, padding: "2px 8px", fontSize: 11 }}
+                                disabled={quickSavingId === item.id}
+                                onClick={() => handleQuickSaveArticle(item)}
+                              >
+                                <Database size={12} />
+                                {quickSavingId === item.id ? "Menyimpan..." : "+ Simpan ke Master SKU"}
+                              </button>
+                            )}
                           </div>
-                          {!matchedArt && canQuickSaveArticle && (
-                            <button
-                              type="button"
-                              className="btn btn-sm"
-                              style={{ minHeight: 28, padding: "2px 8px", fontSize: 11 }}
-                              disabled={quickSavingId === item.id}
-                              onClick={() => handleQuickSaveArticle(item)}
-                            >
-                              <Database size={12} />
-                              {quickSavingId === item.id ? "Menyimpan..." : "+ Simpan ke Master SKU"}
-                            </button>
+                          {showManualCatColor && (
+                            <div className="grid-2" style={{ gap: 8 }}>
+                              {parsedInfo.categoryCode && !parsedInfo.isKnownCategory && (
+                                <select
+                                  className="select"
+                                  style={{ minHeight: 34, fontSize: 12 }}
+                                  value={item.categoryCode || parsedInfo.categoryCode}
+                                  onChange={(e) => {
+                                    const code = e.target.value;
+                                    updateItemRow(item.id, {
+                                      categoryCode: code,
+                                      categoryName: SKU_CATEGORY_MAP[code] || code,
+                                      namaBarang: SKU_CATEGORY_MAP[code] || code,
+                                    });
+                                  }}
+                                >
+                                  <option value={parsedInfo.categoryCode}>
+                                    Kode {parsedInfo.categoryCode} (pilih kategori manual)
+                                  </option>
+                                  {Object.entries(SKU_CATEGORY_MAP).map(([c, lbl]) => (
+                                    <option key={c} value={c}>
+                                      {c} — {lbl}
+                                    </option>
+                                  ))}
+                                </select>
+                              )}
+                              {parsedInfo.colorCode && !parsedInfo.isKnownColor && (
+                                <select
+                                  className="select"
+                                  style={{ minHeight: 34, fontSize: 12 }}
+                                  value={item.colorCode || parsedInfo.colorCode}
+                                  onChange={(e) => {
+                                    const code = e.target.value;
+                                    updateItemRow(item.id, {
+                                      colorCode: code,
+                                      colorName: SKU_COLOR_MAP[code] || code,
+                                    });
+                                  }}
+                                >
+                                  <option value={parsedInfo.colorCode}>
+                                    Warna {parsedInfo.colorCode} (pilih manual)
+                                  </option>
+                                  {Object.entries(SKU_COLOR_MAP).map(([c, lbl]) => (
+                                    <option key={c} value={c}>
+                                      {c} — {lbl}
+                                    </option>
+                                  ))}
+                                </select>
+                              )}
+                            </div>
                           )}
                         </div>
                       );
@@ -1179,7 +1293,7 @@ export function StockMovementModal({
                   </div>
                 </div>
 
-                <div className="grid-3">
+                <div className="grid-2">
                   <div className="field-group">
                     <label className="field-label">Kota Surat</label>
                     <input
@@ -1191,13 +1305,48 @@ export function StockMovementModal({
                     />
                   </div>
                   <div className="field-group">
-                    <label className="field-label">Alamat / Kota Toko</label>
+                    <label className="field-label">Ekspedisi (Override Opsional)</label>
+                    <input
+                      type="text"
+                      className="input"
+                      value={sjExpedition}
+                      onChange={(e) => setSjExpedition(e.target.value)}
+                      placeholder={sjPreviewMeta.autoExpedition || "Contoh: JNE Cargo / Baraka"}
+                    />
+                  </div>
+                </div>
+
+                <div className="grid-3">
+                  <div className="field-group" style={{ gridColumn: "span 2" }}>
+                    <div className="row-between" style={{ marginBottom: 4 }}>
+                      <label className="field-label" style={{ margin: 0 }}>
+                        Alamat / Kota Toko (Override khusus SJ ini)
+                      </label>
+                      {sjPreviewMeta.targetStoreObj && !sjPreviewMeta.hasMasterAddress && (
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          style={{ minHeight: 24, padding: "2px 8px", fontSize: 11 }}
+                          onClick={() => {
+                            setQuickAddrText(sjPreviewMeta.targetStoreObj?.address || "");
+                            setQuickAddrCity(sjPreviewMeta.targetStoreObj?.city || "");
+                            setQuickAddrExp(sjPreviewMeta.targetStoreObj?.expeditionDefault || "");
+                            setQuickAddrOpen((v) => !v);
+                          }}
+                        >
+                          + Lengkapi Alamat Master
+                        </button>
+                      )}
+                    </div>
                     <input
                       type="text"
                       className="input"
                       value={sjDestAddress}
                       onChange={(e) => setSjDestAddress(e.target.value)}
-                      placeholder={sjPreviewMeta.autoDestAddress || "Alamat pengiriman / kota"}
+                      placeholder={
+                        sjPreviewMeta.autoDestAddress ||
+                        "Kosongkan untuk tampilkan nama toko saja (tanpa error)"
+                      }
                     />
                   </div>
                   <div className="field-group">
@@ -1211,6 +1360,54 @@ export function StockMovementModal({
                     />
                   </div>
                 </div>
+
+                {quickAddrOpen && sjPreviewMeta.targetStoreObj && (
+                  <div className="card-tint" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                    <strong style={{ fontSize: 12 }}>
+                      Lengkapi Alamat Master · {sjPreviewMeta.targetStoreObj.name}
+                    </strong>
+                    <div className="grid-3">
+                      <input
+                        type="text"
+                        className="input"
+                        placeholder="Alamat lengkap toko"
+                        value={quickAddrText}
+                        onChange={(e) => setQuickAddrText(e.target.value)}
+                      />
+                      <input
+                        type="text"
+                        className="input"
+                        placeholder="Kota"
+                        value={quickAddrCity}
+                        onChange={(e) => setQuickAddrCity(e.target.value)}
+                      />
+                      <input
+                        type="text"
+                        className="input"
+                        placeholder="Ekspedisi default"
+                        value={quickAddrExp}
+                        onChange={(e) => setQuickAddrExp(e.target.value)}
+                      />
+                    </div>
+                    <div className="row-gap" style={{ justifyContent: "flex-end" }}>
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        onClick={() => setQuickAddrOpen(false)}
+                      >
+                        Batal
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-primary"
+                        disabled={quickAddrSaving}
+                        onClick={handleSaveQuickAddress}
+                      >
+                        {quickAddrSaving ? "Menyimpan..." : "Simpan ke Master Toko"}
+                      </button>
+                    </div>
+                  </div>
+                )}
 
                 <div className="grid-3">
                   <div className="field-group">

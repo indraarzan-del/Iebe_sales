@@ -58,6 +58,12 @@ import {
   splitSjAndNote,
 } from "../utils/formatters";
 import { isWarehouseEntityId } from "../utils/analytics";
+import {
+  buildStoreAddressMeta,
+  mergeStoresWithAddressCache,
+  removeStoreAddressCacheEntry,
+  saveStoreAddressCacheEntry,
+} from "./storeAddressService";
 
 const VALID_ID_REGEX = /^[a-zA-Z0-9_-]{1,128}$/;
 
@@ -154,6 +160,9 @@ function mapStore(id: string, d: DocumentData): StoreOutlet {
     userId: String(d.userId || ""),
     channel: parseSalesChannel(d.channel),
     name: String(d.name || ""),
+    storeCode: String(d.storeCode || ""),
+    address: String(d.address || ""),
+    expeditionDefault: String(d.expeditionDefault || ""),
     spgName: String(d.spgName || ""),
     city: String(d.city || ""),
     contactEmail: String(d.contactEmail || ""),
@@ -164,6 +173,7 @@ function mapStore(id: string, d: DocumentData): StoreOutlet {
     targetRevenue: Number(d.targetRevenue || 0),
     targetQty: Number(d.targetQty || 0),
     active: d.active !== false,
+    updatedAtMs: tsToMs(d.updatedAt),
   };
 }
 
@@ -368,7 +378,7 @@ export function subscribeStores(
         const list = snap.docs
           .map((d) => mapStore(d.id, d.data()))
           .sort((a, b) => a.channel.localeCompare(b.channel) || a.name.toLowerCase().localeCompare(b.name.toLowerCase()));
-        onData(list);
+        onData(mergeStoresWithAddressCache(ownerUid, list));
       },
       (err) => onError(err)
     );
@@ -383,7 +393,7 @@ export function subscribeStores(
         const merged = Array.from(mapById.values())
           .filter((x): x is StoreOutlet => x !== null)
           .sort((a, b) => a.channel.localeCompare(b.channel) || a.name.toLowerCase().localeCompare(b.name.toLowerCase()));
-        onData(merged);
+        onData(mergeStoresWithAddressCache(ownerUid, merged));
       },
       (err) => onError(err)
     )
@@ -692,6 +702,9 @@ export async function saveStore(
     existingId?: string | null;
     channel: SalesChannel;
     name: string;
+    storeCode?: string;
+    address?: string;
+    expeditionDefault?: string;
     spgName: string;
     city: string;
     initialStockRegular: number;
@@ -701,18 +714,23 @@ export async function saveStore(
     active: boolean;
     customStoreId?: string;
   }
-) {
+): Promise<{ storeId: string; addressSyncedToCloud: boolean }> {
   requireUser();
   const cleanName = params.name.trim().slice(0, 60);
   if (!cleanName) throw new Error("Nama toko wajib diisi.");
   const safeReg = Math.max(0, Math.min(100_000_000, Math.round(params.initialStockRegular)));
   const safeNew = Math.max(0, Math.min(100_000_000, Math.round(params.initialStockNew)));
   const safeTotal = safeReg + safeNew;
-  const payload = {
+  const cleanStoreCode = (params.storeCode ?? "").trim().toUpperCase().slice(0, 40);
+  const cleanAddress = (params.address ?? "").trim().slice(0, 240);
+  const cleanCity = params.city.trim().slice(0, 60);
+  const cleanExpedition = (params.expeditionDefault ?? "").trim().slice(0, 120);
+
+  const corePayload = {
     channel: params.channel,
     name: cleanName,
     spgName: params.spgName.trim().slice(0, 60),
-    city: params.city.trim().slice(0, 40),
+    city: cleanCity.slice(0, 40),
     initialStock: safeTotal,
     initialStockRegular: safeReg,
     initialStockNew: safeNew,
@@ -721,6 +739,17 @@ export async function saveStore(
     active: params.active,
     updatedAt: serverTimestamp(),
   };
+
+  const extendedPayload = {
+    ...corePayload,
+    storeCode: cleanStoreCode,
+    address: cleanAddress,
+    city: cleanCity,
+    expeditionDefault: cleanExpedition,
+  };
+
+  let targetId = params.existingId ?? "";
+  let addressSyncedToCloud = true;
 
   if (!params.existingId) {
     const customId = (params.customStoreId ?? "").trim();
@@ -736,9 +765,78 @@ export async function saveStore(
     } else {
       ref = doc(collection(firestoreDb, "users", ownerUid, "stores"));
     }
-    await setDoc(ref, { userId: ownerUid, ...payload, createdAt: serverTimestamp() });
+    targetId = ref.id;
+    try {
+      await setDoc(ref, { userId: ownerUid, ...extendedPayload, createdAt: serverTimestamp() });
+    } catch {
+      addressSyncedToCloud = false;
+      await setDoc(ref, { userId: ownerUid, ...corePayload, createdAt: serverTimestamp() });
+    }
   } else {
-    await updateDoc(doc(firestoreDb, "users", ownerUid, "stores", params.existingId), payload);
+    const ref = doc(firestoreDb, "users", ownerUid, "stores", params.existingId);
+    try {
+      await updateDoc(ref, extendedPayload);
+    } catch {
+      addressSyncedToCloud = false;
+      await updateDoc(ref, corePayload);
+    }
+  }
+
+  saveStoreAddressCacheEntry(
+    ownerUid,
+    buildStoreAddressMeta({
+      storeId: targetId,
+      storeCode: cleanStoreCode,
+      storeName: cleanName,
+      group: params.channel,
+      address: cleanAddress,
+      city: cleanCity,
+      expeditionDefault: cleanExpedition,
+    })
+  );
+
+  return { storeId: targetId, addressSyncedToCloud };
+}
+
+export async function saveStoreAddressOnly(
+  ownerUid: string,
+  params: {
+    store: StoreOutlet;
+    storeCode?: string;
+    address: string;
+    city: string;
+    expeditionDefault?: string;
+  }
+): Promise<{ syncedToCloud: boolean }> {
+  const cleanCode = (params.storeCode ?? params.store.storeCode ?? "").trim().toUpperCase().slice(0, 40);
+  const cleanAddress = params.address.trim().slice(0, 240);
+  const cleanCity = params.city.trim().slice(0, 60);
+  const cleanExp = (params.expeditionDefault ?? params.store.expeditionDefault ?? "").trim().slice(0, 120);
+
+  saveStoreAddressCacheEntry(
+    ownerUid,
+    buildStoreAddressMeta({
+      storeId: params.store.id,
+      storeCode: cleanCode,
+      storeName: params.store.name,
+      group: params.store.channel,
+      address: cleanAddress,
+      city: cleanCity,
+      expeditionDefault: cleanExp,
+    })
+  );
+
+  try {
+    await updateDoc(doc(firestoreDb, "users", ownerUid, "stores", params.store.id), {
+      storeCode: cleanCode,
+      address: cleanAddress,
+      city: cleanCity,
+      expeditionDefault: cleanExp,
+      updatedAt: serverTimestamp(),
+    });
+    return { syncedToCloud: true };
+  } catch {
+    return { syncedToCloud: false };
   }
 }
 
@@ -783,6 +881,7 @@ export async function saveStoresBulk(
 export async function deleteStore(ownerUid: string, storeId: string) {
   requireUser();
   await deleteDoc(doc(firestoreDb, "users", ownerUid, "stores", storeId));
+  removeStoreAddressCacheEntry(ownerUid, storeId);
 }
 
 export async function saveStockMovementsBatch(

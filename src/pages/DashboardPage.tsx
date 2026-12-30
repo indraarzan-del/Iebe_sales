@@ -11,8 +11,10 @@ import {
   X,
 } from "lucide-react";
 import { useMemo, useState } from "react";
+import { DecadeCategoryRecapCard } from "../components/DecadeCategoryRecapCard";
 import { IndukSection } from "../components/IndukSection";
 import type {
+  ArticleMaster,
   ChannelFilter,
   DailySaleEntry,
   MonthlySheetRow,
@@ -54,6 +56,7 @@ interface DashboardPageProps {
   stores: StoreOutlet[];
   dailySales: DailySaleEntry[];
   stockMovements: StockMovement[];
+  articles?: ArticleMaster[];
   monthlyRows: MonthlySheetRow[];
   profile: UserProfile | null;
   selectedYear: number;
@@ -69,6 +72,7 @@ interface DashboardPageProps {
   onEditReturn: (mov: StockMovement) => void;
   onSwitchPreview?: (target: "OWNER" | "SPG" | "GUDANG") => void;
   previewMode?: "OWNER" | "SPG" | "GUDANG";
+  onNotify?: (msg: string, kind?: "success" | "error") => void;
 }
 
 export function DashboardPage({
@@ -76,6 +80,7 @@ export function DashboardPage({
   stores,
   dailySales,
   stockMovements,
+  articles = [],
   monthlyRows,
   profile,
   selectedYear,
@@ -91,6 +96,7 @@ export function DashboardPage({
   onEditReturn,
   onSwitchPreview,
   previewMode = "OWNER",
+  onNotify,
 }: DashboardPageProps) {
   const [returnQueueOpen, setReturnQueueOpen] = useState(false);
   const [rejectTarget, setRejectTarget] = useState<StockMovement | null>(null);
@@ -492,6 +498,17 @@ export function DashboardPage({
           </div>
         </div>
       )}
+
+      {/* Decade & Category Recap */}
+      <DecadeCategoryRecapCard
+        entries={dailySales}
+        stores={stores}
+        articles={articles}
+        selectedYear={selectedYear}
+        initialMonth={stockMonth}
+        channelFilter={channelFilter}
+        onNotify={onNotify}
+      />
 
       {/* Induk Branch Sections with Sticky Headers */}
       {(channelFilter === "ALL" || channelFilter === "RAMAYANA") && (

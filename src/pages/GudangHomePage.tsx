@@ -51,6 +51,7 @@ import {
   todayDateKey,
 } from "../utils/formatters";
 import { deleteStockMovement, saveGudangStokAwal } from "../services/kasirRepository";
+import { resolveStoreAddressDisplay } from "../services/storeAddressService";
 import type { StockModalConfig } from "../components/StockMovementModal";
 
 interface GudangHomePageProps {
@@ -235,13 +236,18 @@ export function GudangHomePage({
     const destStoreObj = stores.find(
       (s) => s.id === mov.counterpartStoreId || s.name === mov.counterpartStoreName
     );
+    const resolvedDest = resolveStoreAddressDisplay(
+      mov.counterpartStoreName || mov.storeName || "-",
+      destStoreObj
+    );
     const html = buildSuratJalanPrintHtml({
       title: movementLabel(mov.type),
       sjNumber: sj || mov.id.slice(0, 8),
       dateKey: mov.dateKey,
       sourceLabel: mov.storeName || "Gudang HO",
-      destLabel: mov.counterpartStoreName || mov.storeName || "-",
-      destAddress: destStoreObj?.city || "",
+      destLabel: resolvedDest.storeName,
+      destAddress: resolvedDest.addressLine,
+      extraHeaderLine: resolvedDest.expedition ? `Expedisi: ${resolvedDest.expedition}` : "",
       city: "Bekasi",
       makerName: "SYAEFUL",
       approverName: "JAJAT",

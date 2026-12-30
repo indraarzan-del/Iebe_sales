@@ -1,9 +1,10 @@
-import { Edit3, Plus, Store, Trash2, X } from "lucide-react";
+import { Edit3, MapPin, Plus, Store, Trash2, X } from "lucide-react";
 import { useMemo, useState } from "react";
 import type { BulkStoreDraft, SalesChannel, StoreOutlet } from "../types/models";
 import { channelDisplayName } from "../types/models";
 import { deleteStore, saveStore, saveStoresBulk } from "../services/kasirRepository";
 import { formatCompactRupiah, formatNumber } from "../utils/formatters";
+import { formatStoreAddressLine } from "../services/storeAddressService";
 
 interface StoreManagementModalProps {
   ownerUid: string;
@@ -11,6 +12,7 @@ interface StoreManagementModalProps {
   stores: StoreOutlet[];
   onClose: () => void;
   onNotify: (msg: string, kind?: "success" | "error") => void;
+  onAddressUpdated?: () => void;
 }
 
 export function StoreManagementModal({
@@ -19,14 +21,18 @@ export function StoreManagementModal({
   stores,
   onClose,
   onNotify,
+  onAddressUpdated,
 }: StoreManagementModalProps) {
   const [channel, setChannel] = useState<SalesChannel>(initialChannel);
   const [mode, setMode] = useState<"SINGLE" | "BULK">("SINGLE");
   const [editingId, setEditingId] = useState<string | null>(null);
   const [customId, setCustomId] = useState("");
+  const [storeCode, setStoreCode] = useState("");
   const [name, setName] = useState("");
   const [spgName, setSpgName] = useState("");
+  const [address, setAddress] = useState("");
   const [city, setCity] = useState("");
+  const [expeditionDefault, setExpeditionDefault] = useState("");
   const [regStock, setRegStock] = useState("0");
   const [newStock, setNewStock] = useState("0");
   const [targetRev, setTargetRev] = useState("0");
@@ -45,9 +51,12 @@ export function StoreManagementModal({
   const resetForm = () => {
     setEditingId(null);
     setCustomId("");
+    setStoreCode("");
     setName("");
     setSpgName("");
+    setAddress("");
     setCity("");
+    setExpeditionDefault("");
     setRegStock("0");
     setNewStock("0");
     setTargetRev("0");
@@ -58,9 +67,12 @@ export function StoreManagementModal({
     setMode("SINGLE");
     setEditingId(s.id);
     setChannel(s.channel);
+    setStoreCode(s.storeCode ?? "");
     setName(s.name);
     setSpgName(s.spgName);
+    setAddress(s.address ?? "");
     setCity(s.city);
+    setExpeditionDefault(s.expeditionDefault ?? "");
     setRegStock(String(s.initialStockRegular));
     setNewStock(String(s.initialStockNew));
     setTargetRev(String(s.targetRevenue));
@@ -71,10 +83,13 @@ export function StoreManagementModal({
     e.preventDefault();
     setBusy(true);
     try {
-      await saveStore(ownerUid, {
+      const res = await saveStore(ownerUid, {
         existingId: editingId,
         channel,
         name,
+        storeCode,
+        address,
+        expeditionDefault,
         spgName,
         city,
         initialStockRegular: Number(regStock) || 0,
@@ -84,7 +99,15 @@ export function StoreManagementModal({
         active,
         customStoreId: editingId ? undefined : customId,
       });
-      onNotify(editingId ? "Data toko diperbarui." : "Toko baru ditambahkan.", "success");
+      if (onAddressUpdated) onAddressUpdated();
+      onNotify(
+        res.addressSyncedToCloud
+          ? editingId
+            ? "Data & alamat toko diperbarui ke Firestore."
+            : "Toko baru ditambahkan ke Firestore."
+          : "Data toko tersimpan; alamat pengiriman disimpan di cache lokal (deploy rules terbaru untuk sinkronisasi cloud).",
+        "success"
+      );
       resetForm();
     } catch (err) {
       onNotify(err instanceof Error ? err.message : "Gagal menyimpan toko.", "error");
@@ -128,6 +151,7 @@ export function StoreManagementModal({
     setBusy(true);
     try {
       await deleteStore(ownerUid, s.id);
+      if (onAddressUpdated) onAddressUpdated();
       onNotify(`Toko "${s.name}" dihapus.`, "success");
     } catch (err) {
       onNotify(err instanceof Error ? err.message : "Gagal menghapus toko.", "error");
@@ -142,7 +166,7 @@ export function StoreManagementModal({
         <div className="modal-header">
           <div className="row-gap">
             <Store size={18} color="var(--emerald)" />
-            <strong style={{ fontSize: 16 }}>Kelola Toko / Cabang</strong>
+            <strong style={{ fontSize: 16 }}>Master Alamat Toko & Cabang</strong>
           </div>
           <button type="button" className="btn-icon" onClick={onClose} aria-label="Tutup">
             <X size={18} />
@@ -196,7 +220,17 @@ export function StoreManagementModal({
 
               <div className="grid-3">
                 <div className="field-group">
-                  <label className="field-label">Nama Cabang</label>
+                  <label className="field-label">Kode Toko (storeCode)</label>
+                  <input
+                    type="text"
+                    className="input"
+                    value={storeCode}
+                    onChange={(e) => setStoreCode(e.target.value.toUpperCase())}
+                    placeholder="Misal: RMY-MKS"
+                  />
+                </div>
+                <div className="field-group">
+                  <label className="field-label">Nama Cabang (storeName)</label>
                   <input
                     type="text"
                     className="input"
@@ -206,7 +240,7 @@ export function StoreManagementModal({
                     required
                   />
                 </div>
-                {!editingId && (
+                {!editingId ? (
                   <div className="field-group">
                     <label className="field-label">Custom ID (Opsional)</label>
                     <input
@@ -217,19 +251,80 @@ export function StoreManagementModal({
                       placeholder="Kosongkan = otomatis"
                     />
                   </div>
+                ) : (
+                  <div className="field-group">
+                    <label className="field-label">Nama SPG Utama</label>
+                    <input
+                      type="text"
+                      className="input"
+                      value={spgName}
+                      onChange={(e) => setSpgName(e.target.value)}
+                    />
+                  </div>
                 )}
-                <div className="field-group">
-                  <label className="field-label">Nama SPG Utama</label>
+              </div>
+
+              <div className="grid-3">
+                <div className="field-group" style={{ gridColumn: "span 2" }}>
+                  <label className="field-label">
+                    <MapPin size={12} style={{ verticalAlign: "middle", marginRight: 4 }} />
+                    Alamat Pengiriman Lengkap (untuk Surat Jalan)
+                  </label>
                   <input
                     type="text"
                     className="input"
-                    value={spgName}
-                    onChange={(e) => setSpgName(e.target.value)}
+                    value={address}
+                    onChange={(e) => setAddress(e.target.value)}
+                    placeholder="Jl. Contoh No. 12, Mall / Gedung, Kec."
+                  />
+                </div>
+                <div className="field-group">
+                  <label className="field-label">Kota</label>
+                  <input
+                    type="text"
+                    className="input"
+                    value={city}
+                    onChange={(e) => setCity(e.target.value)}
+                    placeholder="Misal: Bekasi / Makassar"
                   />
                 </div>
               </div>
 
               <div className="grid-3">
+                <div className="field-group">
+                  <label className="field-label">Ekspedisi Default</label>
+                  <input
+                    type="text"
+                    className="input"
+                    value={expeditionDefault}
+                    onChange={(e) => setExpeditionDefault(e.target.value)}
+                    placeholder="Misal: JNE Cargo / Baraka / Kurir Toko"
+                  />
+                </div>
+                {!editingId && (
+                  <div className="field-group">
+                    <label className="field-label">Nama SPG Utama</label>
+                    <input
+                      type="text"
+                      className="input"
+                      value={spgName}
+                      onChange={(e) => setSpgName(e.target.value)}
+                    />
+                  </div>
+                )}
+                <div className="field-group">
+                  <label className="field-label">Target Omzet Bulanan (Rp)</label>
+                  <input
+                    type="number"
+                    min={0}
+                    className="input tabular"
+                    value={targetRev}
+                    onChange={(e) => setTargetRev(e.target.value)}
+                  />
+                </div>
+              </div>
+
+              <div className="grid-2">
                 <div className="field-group">
                   <label className="field-label">Stok Awal Reguler</label>
                   <input
@@ -248,16 +343,6 @@ export function StoreManagementModal({
                     className="input tabular"
                     value={newStock}
                     onChange={(e) => setNewStock(e.target.value)}
-                  />
-                </div>
-                <div className="field-group">
-                  <label className="field-label">Target Omzet Bulanan (Rp)</label>
-                  <input
-                    type="number"
-                    min={0}
-                    className="input tabular"
-                    value={targetRev}
-                    onChange={(e) => setTargetRev(e.target.value)}
                   />
                 </div>
               </div>
@@ -298,54 +383,71 @@ export function StoreManagementModal({
             </form>
           )}
 
-          <div className="table-wrap" style={{ maxHeight: 300, overflowY: "auto" }}>
+          <div className="table-wrap" style={{ maxHeight: 320, overflowY: "auto" }}>
             <table className="data-table">
               <thead>
                 <tr>
-                  <th>Nama Cabang / ID</th>
+                  <th>Kode / Nama Cabang</th>
+                  <th>Alamat & Ekspedisi</th>
                   <th>SPG</th>
-                  <th className="r">Stok Awal Reg</th>
-                  <th className="r">Stok Awal Baru</th>
+                  <th className="r">Stok Awal</th>
                   <th className="r">Target</th>
                   <th className="c">Status</th>
                   <th className="r">Aksi</th>
                 </tr>
               </thead>
               <tbody>
-                {channelStores.map((s) => (
-                  <tr key={s.id}>
-                    <td>
-                      <strong>{s.name}</strong>
-                      <div className="faint" style={{ fontSize: 11 }}>
-                        {s.id}
-                      </div>
-                    </td>
-                    <td>{s.spgName || "-"}</td>
-                    <td className="r tabular">{formatNumber(s.initialStockRegular)}</td>
-                    <td className="r tabular">{formatNumber(s.initialStockNew)}</td>
-                    <td className="r tabular">{formatCompactRupiah(s.targetRevenue)}</td>
-                    <td className="c">
-                      <span className={`badge ${s.active ? "badge-emerald" : "badge-neutral"}`}>
-                        {s.active ? "Aktif" : "Nonaktif"}
-                      </span>
-                    </td>
-                    <td className="r">
-                      <div className="row-gap" style={{ justifyContent: "flex-end" }}>
-                        <button type="button" className="btn btn-sm" onClick={() => loadStore(s)}>
-                          <Edit3 size={13} />
-                        </button>
-                        <button
-                          type="button"
-                          className="btn btn-sm btn-soft-danger"
-                          onClick={() => handleDelete(s)}
-                          disabled={busy}
-                        >
-                          <Trash2 size={13} />
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                ))}
+                {channelStores.map((s) => {
+                  const addrLine = formatStoreAddressLine(s);
+                  return (
+                    <tr key={s.id}>
+                      <td>
+                        <strong>{s.name}</strong>
+                        <div className="faint" style={{ fontSize: 11 }}>
+                          {s.storeCode ? `${s.storeCode} · ` : ""}
+                          {s.id}
+                        </div>
+                      </td>
+                      <td style={{ maxWidth: 240 }}>
+                        {addrLine ? (
+                          <div style={{ fontSize: 12 }}>{addrLine}</div>
+                        ) : (
+                          <span className="badge badge-amber">Alamat belum diisi</span>
+                        )}
+                        {s.expeditionDefault && (
+                          <div className="faint" style={{ fontSize: 11 }}>
+                            Eks: {s.expeditionDefault}
+                          </div>
+                        )}
+                      </td>
+                      <td>{s.spgName || "-"}</td>
+                      <td className="r tabular">
+                        {formatNumber(s.initialStockRegular + s.initialStockNew)}
+                      </td>
+                      <td className="r tabular">{formatCompactRupiah(s.targetRevenue)}</td>
+                      <td className="c">
+                        <span className={`badge ${s.active ? "badge-emerald" : "badge-neutral"}`}>
+                          {s.active ? "Aktif" : "Nonaktif"}
+                        </span>
+                      </td>
+                      <td className="r">
+                        <div className="row-gap" style={{ justifyContent: "flex-end" }}>
+                          <button type="button" className="btn btn-sm" onClick={() => loadStore(s)}>
+                            <Edit3 size={13} />
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-soft-danger"
+                            onClick={() => handleDelete(s)}
+                            disabled={busy}
+                          >
+                            <Trash2 size={13} />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>

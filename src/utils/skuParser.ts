@@ -130,8 +130,8 @@ export function parseSkuCode(rawInput: string): ParsedSku {
       colorName = knownColor;
       isKnownColor = true;
       articleCode = beforeTail;
-    } else if (/^[A-Z]{3}$/.test(tail3) && /\d$/.test(beforeTail)) {
-      // Unlisted 3-letter color suffix immediately following numeric article code (e.g., A1BP8006NVY)
+    } else if (/^[A-Z]{3}$/.test(tail3) && (/\d$/.test(beforeTail) || beforeTail.length >= 7)) {
+      // Unlisted 3-letter color suffix right before size (e.g., A1BP8006NVY)
       colorCode = tail3;
       colorName = tail3;
       isKnownColor = false;

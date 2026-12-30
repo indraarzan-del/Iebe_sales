@@ -301,7 +301,10 @@ service cloud.firestore {
              data.name.size() <= 60 &&
              data.active is bool &&
              (!('spgName' in data) || (data.spgName is string && data.spgName.size() <= 60)) &&
-             (!('city' in data) || (data.city is string && data.city.size() <= 40)) &&
+             (!('storeCode' in data) || (data.storeCode is string && data.storeCode.size() <= 40)) &&
+             (!('address' in data) || (data.address is string && data.address.size() <= 240)) &&
+             (!('expeditionDefault' in data) || (data.expeditionDefault is string && data.expeditionDefault.size() <= 120)) &&
+             (!('city' in data) || (data.city is string && data.city.size() <= 60)) &&
              (!('contactEmail' in data) || (data.contactEmail is string && data.contactEmail.size() <= 120)) &&
              (!('contactPhone' in data) || (data.contactPhone is string && data.contactPhone.size() <= 30)) &&
              (!('initialStock' in data) || (data.initialStock is int && data.initialStock >= 0 && data.initialStock <= 100000000)) &&
@@ -438,6 +441,27 @@ service cloud.firestore {
              (!('updatedByEmail' in data) || (data.updatedByEmail is string && data.updatedByEmail.size() <= 120));
     }
 
+    function isValidInventoryOpname(data, userId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.locationType in ['HO', 'STORE'] &&
+             data.storeId is string && data.storeId.size() >= 1 && data.storeId.size() <= 128 &&
+             data.storeName is string && data.storeName.size() >= 1 && data.storeName.size() <= 60 &&
+             data.dateKey is string &&
+             data.dateKey.size() == 10 &&
+             data.dateKey.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+             data.sku is string && data.sku.size() >= 1 && data.sku.size() <= 80 &&
+             (!('articleCode' in data) || (data.articleCode is string && data.articleCode.size() <= 80)) &&
+             (!('categoryCode' in data) || (data.categoryCode is string && data.categoryCode.size() <= 16)) &&
+             (!('colorCode' in data) || (data.colorCode is string && data.colorCode.size() <= 16)) &&
+             (!('size' in data) || data.size in ['S', 'M', 'L', 'XL', '2XL', '3XL', '4XL', '5XL', '']) &&
+             data.systemQty is int && data.systemQty >= -10000000 && data.systemQty <= 10000000 &&
+             data.actualQty is int && data.actualQty >= 0 && data.actualQty <= 10000000 &&
+             data.variance is int && data.variance == (data.actualQty - data.systemQty) &&
+             (!('reason' in data) || (data.reason is string && data.reason.size() <= 240)) &&
+             (!('actorEmail' in data) || (data.actorEmail is string && data.actorEmail.size() <= 120));
+    }
+
     match /spg_invites/{inviteId} {
       allow get: if isSignedIn() &&
                     isValidId(inviteId) &&
@@ -496,18 +520,20 @@ service cloud.firestore {
         allow create: if isOwner(userId) &&
                          isValidId(storeId) &&
                          incoming().keys().hasAll(['userId', 'channel', 'name', 'active', 'createdAt', 'updatedAt']) &&
-                         incoming().keys().hasOnly(['userId', 'channel', 'name', 'spgName', 'city', 'contactEmail', 'contactPhone', 'initialStock', 'initialStockRegular', 'initialStockNew', 'targetRevenue', 'targetQty', 'active', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'channel', 'name', 'storeCode', 'address', 'expeditionDefault', 'spgName', 'city', 'contactEmail', 'contactPhone', 'initialStock', 'initialStockRegular', 'initialStockNew', 'targetRevenue', 'targetQty', 'active', 'createdAt', 'updatedAt']) &&
                          isValidTimestamp(incoming().createdAt) &&
                          isValidTimestamp(incoming().updatedAt) &&
                          isValidStore(incoming(), userId);
 
         allow update: if isValidStore(incoming(), userId) &&
-                         isOwner(userId) &&
                          isValidId(storeId) &&
                          incoming().userId == existing().userId &&
                          incoming().createdAt == existing().createdAt &&
                          isValidTimestamp(incoming().updatedAt) &&
-                         incoming().diff(existing()).affectedKeys().hasOnly(['channel', 'name', 'spgName', 'city', 'contactEmail', 'contactPhone', 'initialStock', 'initialStockRegular', 'initialStockNew', 'targetRevenue', 'targetQty', 'active', 'updatedAt']);
+                         ((isOwner(userId) &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['channel', 'name', 'storeCode', 'address', 'expeditionDefault', 'spgName', 'city', 'contactEmail', 'contactPhone', 'initialStock', 'initialStockRegular', 'initialStockNew', 'targetRevenue', 'targetQty', 'active', 'updatedAt'])) ||
+                          ((isAssignedSpv(userId) || isAssignedGudang(userId)) &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['storeCode', 'address', 'city', 'expeditionDefault', 'updatedAt'])));
 
         allow delete: if isOwner(userId) && isValidId(storeId);
       }
@@ -740,6 +766,28 @@ service cloud.firestore {
                          ]);
 
         allow delete: if isValidId(articleId) && isOwner(userId);
+      }
+
+      match /inventory_opnames/{opnameId} {
+        allow get: if isValidId(opnameId) && (isOwner(userId) || isAssignedSpg(userId));
+        allow list: if isOwner(userId) || isAssignedSpg(userId);
+
+        allow create: if isValidId(opnameId) &&
+                         (isOwner(userId) || isAssignedSpv(userId) || isAssignedGudang(userId)) &&
+                         incoming().keys().hasAll(['userId', 'locationType', 'storeId', 'storeName', 'dateKey', 'sku', 'systemQty', 'actualQty', 'variance', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'locationType', 'storeId', 'storeName', 'dateKey',
+                           'sku', 'articleCode', 'categoryCode', 'colorCode', 'size',
+                           'systemQty', 'actualQty', 'variance', 'reason', 'actorEmail',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidTimestamp(incoming().createdAt) &&
+                         isValidTimestamp(incoming().updatedAt) &&
+                         (!('actorEmail' in incoming()) || isOwner(userId) || incoming().actorEmail == authEmailLower()) &&
+                         isValidInventoryOpname(incoming(), userId);
+
+        allow update: if false;
+        allow delete: if isValidId(opnameId) && isOwner(userId);
       }
     }
   }
