@@ -1455,6 +1455,15 @@ export async function saveDailySalesBatch(
     const discountAmount = Math.max(0, subtotal - net);
     const storedDiscountLabel =
       p1 === 0 && p2 === 0 ? "" : (item.scheme.label || formatDiscountLabel(p1, p2)).slice(0, 20);
+    const skuParts = [
+      item.sku?.trim() ? item.sku.trim().toUpperCase() : "",
+      item.colorName?.trim() || "",
+      item.size?.trim() || "",
+    ].filter(Boolean);
+    const combinedNote = [skuParts.join(" "), (params.note ?? "").trim()]
+      .filter(Boolean)
+      .join(" · ")
+      .slice(0, 200);
     const ref = doc(collection(firestoreDb, "users", ownerUid, "daily_sales"));
     const payload: Record<string, unknown> = {
       userId: ownerUid,
@@ -1473,7 +1482,7 @@ export async function saveDailySalesBatch(
       stockBucket: item.bucket,
       revenue: net,
       status: params.status,
-      note: (params.note ?? "").trim().slice(0, 200),
+      note: combinedNote,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     };

@@ -1,5 +1,6 @@
 import { CheckSquare, Copy, Database, Plus, Printer, Sparkles, Square, Trash2, X } from "lucide-react";
 import { useMemo, useState } from "react";
+import { BarcodeScannerBar } from "./BarcodeScannerBar";
 import type {
   ArticleMaster,
   MovementType,
@@ -222,6 +223,8 @@ export function StockMovementModal({
   const [quickAddrCity, setQuickAddrCity] = useState("");
   const [quickAddrExp, setQuickAddrExp] = useState("");
   const [quickAddrSaving, setQuickAddrSaving] = useState(false);
+  const [scanUndoStack, setScanUndoStack] = useState<Array<{ prevItems: StockMovementItemDraft[]; label: string }>>([]);
+  const [lastScanLabel, setLastScanLabel] = useState("");
 
   const filteredStoresForKirim = useMemo(() => {
     const q = storeSearch.trim().toLowerCase();
@@ -347,6 +350,78 @@ export function StockMovementModal({
   };
 
   const canQuickSaveArticle = role === "OWNER" || role === "SPV" || role === "GUDANG";
+
+  const handleBarcodeScan = (rawCode: string) => {
+    const clean = rawCode.trim().toUpperCase().replace(/\s+/g, "");
+    if (!clean) return;
+    const parsed = parseSkuCode(clean);
+    const matched = findArticleForSku(clean, articles);
+    const targetSize = parsed.size || "L";
+    const resolvedPrice = matched && matched.hargaDefault > 0 ? String(matched.hargaDefault) : "";
+    const catBadge = matched?.categoryName || parsed.categoryName || "";
+
+    setScanUndoStack((prev) => [{ prevItems: items, label: clean }, ...prev.slice(0, 19)]);
+    setLastScanLabel(`${clean}${catBadge ? ` · ${catBadge}` : ""}${parsed.colorName ? ` · ${parsed.colorName}` : ""} · ${targetSize}`);
+
+    setItems((prev) => {
+      // Increment qty if matching raw SKU + size already exists
+      const matchIdx = prev.findIndex(
+        (r) =>
+          r.sku.trim().toUpperCase() === clean &&
+          normalizeGarmentSize(r.size) === targetSize
+      );
+      if (matchIdx >= 0) {
+        return prev.map((r, i) =>
+          i === matchIdx
+            ? { ...r, qtyText: String(parseLongInput(r.qtyText, 10_000_000) + 1) }
+            : r
+        );
+      }
+      // Reuse single empty initial row if present
+      if (prev.length === 1 && !prev[0].sku.trim() && !prev[0].qtyText.trim()) {
+        return [
+          {
+            ...prev[0],
+            sku: clean,
+            size: targetSize,
+            qtyText: "1",
+            priceText: resolvedPrice || prev[0].priceText,
+            articleCode: matched?.articleCode || parsed.articleCode || undefined,
+            namaBarang: matched?.namaBarang || parsed.categoryName || undefined,
+            categoryCode: matched?.categoryCode || parsed.categoryCode || undefined,
+            categoryName: matched?.categoryName || parsed.categoryName || undefined,
+            colorCode: matched?.colorCode || parsed.colorCode || undefined,
+            colorName: matched?.colorName || parsed.colorName || undefined,
+          },
+        ];
+      }
+      return [
+        ...prev,
+        makeItemDraft(!hideCategory, {
+          sku: clean,
+          size: targetSize,
+          qtyText: "1",
+          priceText: resolvedPrice,
+          articleCode: matched?.articleCode || parsed.articleCode || undefined,
+          namaBarang: matched?.namaBarang || parsed.categoryName || undefined,
+          categoryCode: matched?.categoryCode || parsed.categoryCode || undefined,
+          categoryName: matched?.categoryName || parsed.categoryName || undefined,
+          colorCode: matched?.colorCode || parsed.colorCode || undefined,
+          colorName: matched?.colorName || parsed.colorName || undefined,
+        }),
+      ];
+    });
+  };
+
+  const handleUndoScan = () => {
+    setScanUndoStack((prev) => {
+      if (prev.length === 0) return prev;
+      const [latest, ...rest] = prev;
+      setItems(latest.prevItems);
+      setLastScanLabel("");
+      return rest;
+    });
+  };
 
   const removeItemRow = (id: string) => {
     setItems((prev) => (prev.length <= 1 ? prev : prev.filter((r) => r.id !== id)));
@@ -997,6 +1072,17 @@ export function StockMovementModal({
 
             {/* Multi-SKU & Size Items */}
             <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+              {!isEdit && (
+                <BarcodeScannerBar
+                  compact
+                  onScan={handleBarcodeScan}
+                  onUndo={handleUndoScan}
+                  canUndo={scanUndoStack.length > 0}
+                  lastScanLabel={lastScanLabel}
+                  placeholder="Scan barcode SKU (USB/Bluetooth HID + Enter) atau klik Scan Kamera..."
+                />
+              )}
+
               <div className="row-between">
                 <strong style={{ fontSize: 13.5 }}>
                   Daftar Item SKU / Artikel ({items.length} baris)
@@ -1085,11 +1171,13 @@ export function StockMovementModal({
                                 <Sparkles size={11} />
                                 {matchedArt ? "Master SKU" : "Auto-Parse"}
                               </span>
+                              {(item.categoryName || matchedArt?.categoryName || parsedInfo.categoryName) && (
+                                <span className="badge badge-emerald" style={{ fontWeight: 700 }}>
+                                  {item.categoryName || matchedArt?.categoryName || parsedInfo.categoryName}
+                                </span>
+                              )}
                               <span className="muted">
                                 <strong>{matchedArt?.articleCode || parsedInfo.articleCode || item.sku.trim().toUpperCase()}</strong>
-                                {(item.categoryName || matchedArt?.categoryName || parsedInfo.categoryName)
-                                  ? ` · ${item.categoryName || matchedArt?.categoryName || parsedInfo.categoryName}`
-                                  : ""}
                                 {(item.colorName || matchedArt?.colorName || parsedInfo.colorName)
                                   ? ` · ${item.colorName || matchedArt?.colorName || parsedInfo.colorName}`
                                   : ""}

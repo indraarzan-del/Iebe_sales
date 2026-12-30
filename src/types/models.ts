@@ -257,6 +257,10 @@ export interface DailySaleItemDraft {
   scheme: DiscountScheme;
   qtyText: string;
   priceText: string;
+  sku?: string;
+  articleCode?: string;
+  colorName?: string;
+  size?: string;
 }
 
 export interface BulkStoreDraft {

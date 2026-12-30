@@ -52,6 +52,7 @@ import {
 } from "../utils/formatters";
 import { deleteStockMovement, saveGudangStokAwal } from "../services/kasirRepository";
 import { resolveStoreAddressDisplay } from "../services/storeAddressService";
+import { findArticleForSku, parseSkuCode } from "../utils/skuParser";
 import type { StockModalConfig } from "../components/StockMovementModal";
 
 interface GudangHomePageProps {
@@ -437,10 +438,21 @@ export function GudangHomePage({
                 </tr>
               </thead>
               <tbody>
-                {skuStatusRows.map((row) => (
+                {skuStatusRows.map((row) => {
+                  const parsedSku = parseSkuCode(row.displaySku);
+                  const matchedArt = findArticleForSku(row.displaySku, articles);
+                  const catBadge = matchedArt?.categoryName || parsedSku.categoryName || "";
+                  return (
                   <tr key={row.skuKey}>
                     <td>
                       <strong>{row.displaySku}</strong>
+                      {catBadge && (
+                        <div style={{ marginTop: 2 }}>
+                          <span className="badge badge-emerald" style={{ fontSize: 10 }}>
+                            {catBadge}
+                          </span>
+                        </div>
+                      )}
                     </td>
                     <td className="c">
                       {row.sizeLabel ? (
@@ -470,7 +482,8 @@ export function GudangHomePage({
                       </span>
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -532,7 +545,21 @@ export function GudangHomePage({
                           {st}
                         </span>
                       </td>
-                      <td>{mov.sku || "-"}</td>
+                      <td>
+                        <strong>{mov.sku || "-"}</strong>
+                        {mov.sku && (() => {
+                          const p = parseSkuCode(mov.sku);
+                          const m = findArticleForSku(mov.sku, articles);
+                          const badge = m?.categoryName || p.categoryName || "";
+                          return badge ? (
+                            <div style={{ marginTop: 2 }}>
+                              <span className="badge badge-emerald" style={{ fontSize: 10 }}>
+                                {badge}
+                              </span>
+                            </div>
+                          ) : null;
+                        })()}
+                      </td>
                       <td className="c">
                         {resolveSizeLabel(mov) ? (
                           <span className="badge badge-indigo">{resolveSizeLabel(mov)}</span>

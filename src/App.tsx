@@ -621,6 +621,7 @@ function AuthenticatedWorkspace({
               stores={stores}
               dailySales={dailySales}
               discountSchemes={discountSchemes}
+              articles={articles}
               preselectedStoreId={preselectedStoreId}
               onNotify={notify}
             />

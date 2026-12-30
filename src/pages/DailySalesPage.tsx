@@ -1,6 +1,7 @@
-import { Copy, Plus, Receipt, Trash2 } from "lucide-react";
+import { Copy, Database, Plus, Receipt, Sparkles, Trash2 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import type {
+  ArticleMaster,
   DailySaleEntry,
   DailySaleItemDraft,
   DiscountScheme,
@@ -10,6 +11,7 @@ import type {
   WorkspaceRole,
 } from "../types/models";
 import {
+  GARMENT_SIZES,
   activeDiscountSchemes,
   computeSchemeDiscountAmount,
   computeSchemeEffectivePercent,
@@ -19,12 +21,18 @@ import {
 } from "../types/models";
 import { deleteDailyEntry, saveDailySalesBatch } from "../services/kasirRepository";
 import {
+  autoRegisterSkuOrQueue,
+  flushPendingSpgQueue,
+  loadPendingSpgArticles,
+} from "../services/spgArticleQueue";
+import {
   formatDateDisplay,
   formatNumber,
   formatRupiah,
   parseLongInput,
   todayDateKey,
 } from "../utils/formatters";
+import { findArticleForSku, parseSkuCode } from "../utils/skuParser";
 
 interface DailySalesPageProps {
   ownerUid: string;
@@ -32,6 +40,7 @@ interface DailySalesPageProps {
   stores: StoreOutlet[];
   dailySales: DailySaleEntry[];
   discountSchemes: DiscountScheme[];
+  articles?: ArticleMaster[];
   preselectedStoreId?: string | null;
   onNotify: (msg: string, kind?: "success" | "error") => void;
 }
@@ -44,6 +53,10 @@ function makeSaleDraft(defaultScheme: DiscountScheme): DailySaleItemDraft {
     scheme: defaultScheme,
     qtyText: "1",
     priceText: "",
+    sku: "",
+    articleCode: "",
+    colorName: "",
+    size: "",
   };
 }
 
@@ -53,9 +66,15 @@ export function DailySalesPage({
   stores,
   dailySales,
   discountSchemes,
+  articles = [],
   preselectedStoreId,
   onNotify,
 }: DailySalesPageProps) {
+  const canWriteMaster = role === "OWNER" || role === "SPV" || role === "GUDANG";
+  const [pendingQueueCount, setPendingQueueCount] = useState(
+    () => loadPendingSpgArticles(ownerUid).length
+  );
+  const [syncingQueue, setSyncingQueue] = useState(false);
   const activeStores = useMemo(
     () =>
       stores
@@ -125,6 +144,44 @@ export function DailySalesPage({
     setItems((prev) => prev.map((r) => (r.id === id ? { ...r, ...patch } : r)));
   };
 
+  const handleSaleSkuChange = (id: string, rawSku: string) => {
+    const parsed = parseSkuCode(rawSku);
+    const matched = findArticleForSku(rawSku, articles);
+    setItems((prev) =>
+      prev.map((row) => {
+        if (row.id !== id) return row;
+        const nextPrice =
+          matched && matched.hargaDefault > 0 && !row.priceText.trim()
+            ? String(matched.hargaDefault)
+            : row.priceText;
+        return {
+          ...row,
+          sku: rawSku,
+          articleCode: matched?.articleCode || parsed.articleCode || "",
+          colorName: matched?.colorName || parsed.colorName || row.colorName || "",
+          size: parsed.size || row.size || "",
+          priceText: nextPrice,
+        };
+      })
+    );
+  };
+
+  const handleSyncPendingQueue = async () => {
+    setSyncingQueue(true);
+    try {
+      const res = await flushPendingSpgQueue(ownerUid, role === "OWNER");
+      setPendingQueueCount(res.remaining);
+      onNotify(
+        res.synced > 0
+          ? `${res.synced} SKU antrean SPG disinkronkan ke Master SKU.`
+          : "Tidak ada SKU yang berhasil disinkronkan (cek rules / koneksi).",
+        res.synced > 0 ? "success" : "error"
+      );
+    } finally {
+      setSyncingQueue(false);
+    }
+  };
+
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedStore) {
@@ -148,9 +205,38 @@ export function DailySalesPage({
         status,
         note,
       });
+
+      let queued = 0;
+      let registered = 0;
+      for (const it of valid) {
+        if (!it.sku?.trim()) continue;
+        const res = await autoRegisterSkuOrQueue({
+          ownerUid,
+          isOwner: role === "OWNER",
+          canWriteMaster,
+          rawSku: it.sku,
+          fallbackColorName: it.colorName,
+          fallbackSize: it.size,
+          price: parseLongInput(it.priceText, 100_000_000_000),
+          existingArticles: articles,
+        });
+        if (res === "QUEUED_FOR_ADMIN") queued += 1;
+        else if (res === "SAVED_CLOUD" || res === "SAVED_LOCAL") registered += 1;
+      }
+      setPendingQueueCount(loadPendingSpgArticles(ownerUid).length);
+
       setItems([makeSaleDraft(availableSchemes[0])]);
       setNote("");
-      onNotify(`Penjualan ${selectedStore.name} (${formatNumber(totals.qty)} pcs) tersimpan.`, "success");
+      const extraNote =
+        registered > 0
+          ? ` · ${registered} SKU baru didaftarkan`
+          : queued > 0
+          ? ` · ${queued} SKU masuk antrean verifikasi`
+          : "";
+      onNotify(
+        `Penjualan ${selectedStore.name} (${formatNumber(totals.qty)} pcs) tersimpan${extraNote}.`,
+        "success"
+      );
     } catch (err) {
       onNotify(err instanceof Error ? err.message : "Gagal menyimpan penjualan.", "error");
     } finally {
@@ -207,6 +293,30 @@ export function DailySalesPage({
             {availableSchemes.length} Skema Diskon Aktif
           </span>
         </div>
+
+        {pendingQueueCount > 0 && (
+          <div className="banner banner-amber" style={{ fontSize: 12 }}>
+            <div>
+              <strong>{pendingQueueCount} SKU baru dari SPG menunggu sinkronisasi ke Master SKU.</strong>
+              <div className="muted">
+                {canWriteMaster
+                  ? "Klik tombol di samping untuk menyimpan ke Database Artikel."
+                  : "Tersimpan aman di antrean lokal hingga Owner/SPV/Gudang menyinkronkan."}
+              </div>
+            </div>
+            {canWriteMaster && (
+              <button
+                type="button"
+                className="btn btn-sm btn-primary"
+                disabled={syncingQueue}
+                onClick={handleSyncPendingQueue}
+              >
+                <Database size={13} />
+                {syncingQueue ? "Menyinkronkan..." : "Sinkronkan Antrean"}
+              </button>
+            )}
+          </div>
+        )}
 
         <div className="grid-3">
           <div className="field-group">
@@ -332,6 +442,67 @@ export function DailySalesPage({
                     />
                   </div>
                 </div>
+
+                {/* Optional SKU / Artikel, Warna, Size with Auto-Lookup */}
+                <div className="grid-3">
+                  <div className="field-group">
+                    <label className="field-label">SKU / Artikel (Opsional)</label>
+                    <input
+                      type="text"
+                      className="input"
+                      value={item.sku ?? ""}
+                      onChange={(e) => handleSaleSkuChange(item.id, e.target.value)}
+                      placeholder="Misal: A1BP8006WHTM"
+                    />
+                  </div>
+                  <div className="field-group">
+                    <label className="field-label">Warna (Opsional)</label>
+                    <input
+                      type="text"
+                      className="input"
+                      value={item.colorName ?? ""}
+                      onChange={(e) => updateRow(item.id, { colorName: e.target.value })}
+                      placeholder="Otomatis dari SKU"
+                    />
+                  </div>
+                  <div className="field-group">
+                    <label className="field-label">Size (Opsional)</label>
+                    <select
+                      className="select"
+                      value={item.size ?? ""}
+                      onChange={(e) => updateRow(item.id, { size: e.target.value })}
+                    >
+                      <option value="">- Kosong -</option>
+                      {GARMENT_SIZES.map((sz) => (
+                        <option key={sz} value={sz}>
+                          {sz}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+                {item.sku && item.sku.trim().length >= 3 && (() => {
+                  const p = parseSkuCode(item.sku);
+                  const m = findArticleForSku(item.sku, articles);
+                  return (
+                    <div className="row-gap" style={{ fontSize: 11.5, gap: 6, flexWrap: "wrap" }}>
+                      <span className={`badge ${m ? "badge-emerald" : "badge-indigo"}`}>
+                        <Sparkles size={11} />
+                        {m ? "Ditemukan di Master SKU" : "Auto-Parse (Daftar Otomatis)"}
+                      </span>
+                      {(m?.categoryName || p.categoryName) && (
+                        <span className="badge badge-emerald">
+                          {m?.categoryName || p.categoryName}
+                        </span>
+                      )}
+                      <span className="muted">
+                        {m?.articleCode || p.articleCode}
+                        {m?.colorName || p.colorName ? ` · ${m?.colorName || p.colorName}` : ""}
+                        {p.size ? ` · ${p.size}` : ""}
+                      </span>
+                    </div>
+                  );
+                })()}
 
                 <div className="field-group">
                   <label className="field-label">Skema Diskon</label>

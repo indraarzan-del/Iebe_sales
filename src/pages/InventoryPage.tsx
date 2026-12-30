@@ -25,6 +25,7 @@ import {
   saveOpnameAdjustment,
   type InventorySyncMode,
 } from "../services/inventoryRepository";
+import { BarcodeScannerBar } from "../components/BarcodeScannerBar";
 import {
   computeInventorySizeMatrix,
   downloadInventoryCsv,
@@ -34,6 +35,7 @@ import {
   type InventorySizeMatrixRow,
 } from "../utils/inventory";
 import { formatDateDisplay, formatNumber, todayDateKey } from "../utils/formatters";
+import { parseSkuCode } from "../utils/skuParser";
 
 interface InventoryPageProps {
   ownerUid: string;
@@ -78,6 +80,8 @@ export function InventoryPage({
   const [opActualQty, setOpActualQty] = useState("0");
   const [opReason, setOpReason] = useState("");
   const [opBusy, setOpBusy] = useState(false);
+  const [scanHistory, setScanHistory] = useState<Array<{ prevSearch: string; sku: string }>>([]);
+  const [lastScanLabel, setLastScanLabel] = useState("");
 
   const matrix = useMemo(
     () =>
@@ -194,6 +198,51 @@ export function InventoryPage({
     onNotify("Catatan Stock Opname dihapus.", "success");
   };
 
+  const handleInventoryScan = (rawCode: string) => {
+    const parsed = parseSkuCode(rawCode);
+    const searchToken = parsed.articleCode || rawCode;
+    setScanHistory((prev) => [{ prevSearch: searchText, sku: rawCode }, ...prev.slice(0, 19)]);
+    setSearchText(searchToken);
+    const catTxt = parsed.categoryName ? ` · ${parsed.categoryName}` : "";
+    const colTxt = parsed.colorName ? ` · ${parsed.colorName}` : "";
+    const szTxt = parsed.size ? ` · ${parsed.size}` : "";
+    setLastScanLabel(`${rawCode}${catTxt}${colTxt}${szTxt}`);
+
+    // If user can opname, prefill Opname modal when exact row matches
+    const matchedRow = activeRowsSource.find(
+      (r) =>
+        r.articleCode === parsed.articleCode &&
+        (!parsed.colorCode || r.colorCode === parsed.colorCode)
+    );
+    if (matchedRow && canOpname) {
+      const targetSz: GarmentSize = parsed.size || "L";
+      const sysQty = getSizeQtyFromRow(matchedRow, targetSz);
+      setOpLoc(matchedRow.locationType);
+      setOpStoreId(matchedRow.locationType === "HO" ? "HO" : matchedRow.storeId);
+      setOpSku(rawCode);
+      setOpSize(targetSz);
+      setOpSysQty(sysQty);
+      setOpActualQty(String(Math.max(0, sysQty)));
+      setOpDate(todayDateKey());
+      setOpReason("Scan barcode inventori");
+      setOpnameOpen(true);
+      onNotify(`Ditemukan ${matchedRow.articleCode} (${targetSz}) · Sistem: ${sysQty} pcs`, "success");
+    } else {
+      onNotify(`Filter otomatis ke ${searchToken}${catTxt}`, "success");
+    }
+  };
+
+  const handleUndoInventoryScan = () => {
+    setScanHistory((prev) => {
+      if (prev.length === 0) return prev;
+      const [latest, ...rest] = prev;
+      setSearchText(latest.prevSearch);
+      setLastScanLabel("");
+      onNotify(`Undo scan ${latest.sku}`, "success");
+      return rest;
+    });
+  };
+
   const scopeLabel = tab === "HO" ? "gudang_ho" : "stok_toko";
 
   return (
@@ -289,6 +338,15 @@ export function InventoryPage({
           </button>
         </div>
       </div>
+
+      {/* Scanner Bar (USB/Bluetooth HID + Kamera HP/Web) */}
+      <BarcodeScannerBar
+        onScan={handleInventoryScan}
+        onUndo={handleUndoInventoryScan}
+        canUndo={scanHistory.length > 0}
+        lastScanLabel={lastScanLabel}
+        placeholder="Scan barcode SKU untuk filter / buka Stock Opname..."
+      />
 
       {/* KPI Cards */}
       <div className="grid-kpi">
