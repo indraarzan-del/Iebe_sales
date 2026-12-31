@@ -1,5 +1,5 @@
 import { ArrowLeft, Copy, Database, ListPlus, Plus, Receipt, ScanBarcode, Sparkles, Trash2 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { QuickScanSalesPanel } from "../components/QuickScanSalesPanel";
 import type {
   ArticleMaster,
@@ -56,13 +56,21 @@ function makeSaleDraft(defaultScheme: DiscountScheme): DailySaleItemDraft {
     category: "COUNTER",
     bucket: "REGULAR",
     scheme: defaultScheme,
-    qtyText: "1",
+    qtyText: "",
     priceText: "",
     sku: "",
     articleCode: "",
     colorName: "",
     size: "",
   };
+}
+
+function isSaleDraftFilled(item: DailySaleItemDraft): boolean {
+  const q = parseLongInput(item.qtyText, 10_000_000);
+  const p = parseLongInput(item.priceText, 100_000_000_000);
+  const hasSku = Boolean((item.sku || "").trim() || (item.articleCode || "").trim());
+  const hasAttrs = Boolean((item.colorName || "").trim() || (item.size || "").trim());
+  return q > 0 || p > 0 || hasSku || hasAttrs;
 }
 
 export function DailySalesPage({
@@ -150,6 +158,62 @@ export function DailySalesPage({
   ]);
   const [saving, setSaving] = useState(false);
 
+  const seqCounterRef = useRef(0);
+  const filledOrderRef = useRef<Record<string, number>>({});
+  const skuInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
+  const qtyInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
+  const lastPointerDownRowIdRef = useRef<string | null>(null);
+  const pendingFocusRef = useRef<{ rowId: string; field: "sku" | "qty" } | null>(null);
+
+  const reorderSaleRows = (
+    rows: DailySaleItemDraft[],
+    ensureEmptyTop: boolean
+  ): DailySaleItemDraft[] => {
+    for (const r of rows) {
+      if (isSaleDraftFilled(r)) {
+        if (!filledOrderRef.current[r.id]) {
+          seqCounterRef.current += 1;
+          filledOrderRef.current[r.id] = seqCounterRef.current;
+        }
+      } else {
+        delete filledOrderRef.current[r.id];
+      }
+    }
+    const emptyRows = rows.filter((r) => !isSaleDraftFilled(r));
+    const filledRows = rows
+      .filter((r) => isSaleDraftFilled(r))
+      .sort(
+        (a, b) =>
+          (filledOrderRef.current[a.id] ?? 0) - (filledOrderRef.current[b.id] ?? 0)
+      );
+    const activeEmpty =
+      emptyRows[0] ?? (ensureEmptyTop ? makeSaleDraft(defaultZeroScheme) : null);
+    return activeEmpty ? [activeEmpty, ...filledRows] : filledRows;
+  };
+
+  useEffect(() => {
+    if (!spgMode && entryMode === "MANUAL" && items[0] && !isSaleDraftFilled(items[0])) {
+      pendingFocusRef.current = { rowId: items[0].id, field: "sku" };
+    }
+    // Only run on mode entry / mount so we don't steal focus while editing
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [spgMode, entryMode]);
+
+  useEffect(() => {
+    const req = pendingFocusRef.current;
+    if (!req) return;
+    pendingFocusRef.current = null;
+    const target =
+      req.field === "sku" && !spgMode
+        ? skuInputRefs.current[req.rowId]
+        : qtyInputRefs.current[req.rowId] ?? skuInputRefs.current[req.rowId];
+    if (target) {
+      requestAnimationFrame(() => {
+        target.focus();
+      });
+    }
+  }, [items, spgMode]);
+
   const totals = useMemo(() => {
     let qty = 0;
     let gross = 0;
@@ -185,6 +249,32 @@ export function DailySalesPage({
 
   const updateRow = (id: string, patch: Partial<DailySaleItemDraft>) => {
     setItems((prev) => prev.map((r) => (r.id === id ? { ...r, ...patch } : r)));
+  };
+
+  const handleAddEmptyRow = () => {
+    setItems((prev) => {
+      const next = reorderSaleRows(prev, true);
+      if (next[0]) {
+        pendingFocusRef.current = {
+          rowId: next[0].id,
+          field: spgMode ? "qty" : "sku",
+        };
+      }
+      return next;
+    });
+  };
+
+  const handleCommitRow = (rowId: string, spawnNextEmpty = false) => {
+    setItems((prev) => {
+      const next = reorderSaleRows(prev, spawnNextEmpty);
+      if (spawnNextEmpty && next[0] && next[0].id !== rowId) {
+        pendingFocusRef.current = {
+          rowId: next[0].id,
+          field: spgMode ? "qty" : "sku",
+        };
+      }
+      return next;
+    });
   };
 
   const handleQuickSave = async (
@@ -259,6 +349,14 @@ export function DailySalesPage({
           matched && matched.hargaDefault > 0 && (role === "SPG" || !row.priceText.trim())
             ? String(matched.hargaDefault)
             : row.priceText;
+        const resolvedStrongSku = Boolean(
+          matched ||
+            (resolved.resolvedArticleCode &&
+              rawInput.trim().length >= 5 &&
+              !resolved.isUnmappedNumeric)
+        );
+        const nextQty =
+          resolvedStrongSku && !row.qtyText.trim() ? "1" : row.qtyText;
         return {
           ...row,
           sku: rawInput,
@@ -267,9 +365,31 @@ export function DailySalesPage({
           colorName: resolved.resolvedColorName || row.colorName || "",
           size: resolved.resolvedSize || row.size || "",
           priceText: nextPrice,
+          qtyText: nextQty,
         };
       })
     );
+  };
+
+  const handleSkuEnter = (id: string) => {
+    setItems((prev) => {
+      const updated = prev.map((row) => {
+        if (row.id !== id) return row;
+        const hasSku = Boolean((row.sku || "").trim() || (row.articleCode || "").trim());
+        if (!hasSku) return row;
+        return {
+          ...row,
+          qtyText: row.qtyText.trim() ? row.qtyText : "1",
+        };
+      });
+      const target = updated.find((r) => r.id === id);
+      if (!target || !isSaleDraftFilled(target)) return updated;
+      const next = reorderSaleRows(updated, true);
+      if (next[0] && next[0].id !== id) {
+        pendingFocusRef.current = { rowId: next[0].id, field: "sku" };
+      }
+      return next;
+    });
   };
 
   const handleSyncPendingQueue = async () => {
@@ -294,9 +414,14 @@ export function DailySalesPage({
       onNotify("Pilih toko terlebih dahulu.", "error");
       return;
     }
-    const valid = items.filter((i) => parseLongInput(i.qtyText, 10_000_000) > 0);
-    if (valid.length === 0) {
+    const filledRows = items.filter(isSaleDraftFilled);
+    const valid = filledRows.filter((i) => parseLongInput(i.qtyText, 10_000_000) > 0);
+    if (filledRows.length === 0 || valid.length === 0) {
       onNotify("Isi minimal 1 item penjualan dengan Qty >= 1.", "error");
+      return;
+    }
+    if (valid.length < filledRows.length) {
+      onNotify("Lengkapi Qty (>= 1) pada setiap baris yang terisi.", "error");
       return;
     }
     if (spgMode) {
@@ -357,7 +482,12 @@ export function DailySalesPage({
         setPendingQueueCount(loadPendingSpgArticles(ownerUid).length);
       }
 
-      setItems([makeSaleDraft(defaultZeroScheme)]);
+      const fresh = makeSaleDraft(defaultZeroScheme);
+      filledOrderRef.current = {};
+      setItems([fresh]);
+      if (!spgMode) {
+        pendingFocusRef.current = { rowId: fresh.id, field: "sku" };
+      }
       setNote("");
       const extraNote =
         registered > 0
@@ -544,133 +674,196 @@ export function DailySalesPage({
         {/* Item rows */}
         <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
           <div className="row-between">
-            <strong style={{ fontSize: 13.5 }}>Item Terjual ({items.length} baris)</strong>
+            <strong style={{ fontSize: 13.5 }}>
+              Item Terjual ({items.filter(isSaleDraftFilled).length} terisi)
+            </strong>
             <button
               type="button"
               className="btn btn-sm btn-soft-emerald"
-              onClick={() => setItems((prev) => [...prev, makeSaleDraft(defaultZeroScheme)])}
+              onClick={handleAddEmptyRow}
             >
               <Plus size={14} />
               Tambah Baris
             </button>
           </div>
 
-          {items.map((item, idx) => {
-            const q = parseLongInput(item.qtyText, 10_000_000);
-            const p = parseLongInput(item.priceText, 100_000_000_000);
-            const sub = q * p;
-            const net = computeSchemeNetAmount(sub, item.scheme.firstPct, item.scheme.secondPct);
-            const disc = computeSchemeDiscountAmount(sub, item.scheme.firstPct, item.scheme.secondPct);
-            const eff = computeSchemeEffectivePercent(item.scheme.firstPct, item.scheme.secondPct);
+          {(() => {
+            const filledCount = items.filter(isSaleDraftFilled).length;
+            let filledSeqIdx = 0;
+            return items.map((item) => {
+              const rowIsFilled = isSaleDraftFilled(item);
+              const requireRowFields = spgMode && (rowIsFilled || filledCount === 0);
+              const currentFilledNumber = rowIsFilled ? ++filledSeqIdx : 0;
+              const q = parseLongInput(item.qtyText, 10_000_000);
+              const p = parseLongInput(item.priceText, 100_000_000_000);
+              const sub = q * p;
+              const net = computeSchemeNetAmount(sub, item.scheme.firstPct, item.scheme.secondPct);
+              const disc = computeSchemeDiscountAmount(sub, item.scheme.firstPct, item.scheme.secondPct);
+              const eff = computeSchemeEffectivePercent(item.scheme.firstPct, item.scheme.secondPct);
 
-            return (
-              <div key={item.id} className="sku-item-card">
-                <div className="row-between">
-                  <div className="row-gap" style={{ gap: 6 }}>
-                    <span className="badge badge-neutral">Item #{idx + 1}</span>
-                  </div>
-                  <div className="row-gap">
-                    <span className="tabular" style={{ fontWeight: 700, color: "var(--emerald)" }}>
-                      Netto: {formatRupiah(net)}
-                      {disc > 0 ? ` (Hemat ${eff.toFixed(0)}%)` : ""}
-                    </span>
-                    {items.length > 1 && (
-                      <button
-                        type="button"
-                        className="btn btn-sm btn-soft-danger"
-                        onClick={() => setItems((prev) => prev.filter((x) => x.id !== item.id))}
-                      >
-                        <Trash2 size={13} />
-                      </button>
-                    )}
-                  </div>
-                </div>
-
-                <div className="grid-3">
-                  <div className="field-group">
-                    <label className="field-label">Kategori</label>
-                    <select
-                      className="select"
-                      value={item.category}
-                      required={spgMode}
-                      onChange={(e) => {
-                        const cat = e.target.value as ProductCategory;
-                        updateRow(item.id, {
-                          category: cat,
-                          bucket: productCategoryDefaultBucket(cat),
-                        });
-                      }}
-                    >
-                      {(["SP", "H1", "COUNTER", "NEW_PRODUCT"] as ProductCategory[]).map((c) => (
-                        <option key={c} value={c}>
-                          {productCategoryLabel(c)}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-
-                  <div className="field-group">
-                    <label className="field-label">Quantity (Qty)</label>
-                    <input
-                      type="number"
-                      min={1}
-                      required={spgMode}
-                      className="input tabular"
-                      value={item.qtyText}
-                      onChange={(e) => updateRow(item.id, { qtyText: e.target.value })}
-                    />
-                  </div>
-
-                  <div className="field-group">
-                    <label className="field-label">
-                      {spgMode ? "Harga (Rp)" : "Harga Bandrol Satuan (Rp)"}
-                    </label>
-                    {(() => {
-                      const rowResolved =
-                        !spgMode && item.sku?.trim()
-                          ? resolveSkuScan(item.sku, articles)
-                          : null;
-                      const rowMatch = rowResolved?.matchedArticle ?? null;
-                      const lockedRowPrice = Boolean(
-                        !spgMode && role === "SPG" && rowMatch && rowMatch.hargaDefault > 0
-                      );
-                      return (
-                        <input
-                          type="number"
-                          min={spgMode ? 1 : 0}
-                          required={spgMode}
-                          readOnly={lockedRowPrice}
-                          className="input tabular"
-                          style={
-                            lockedRowPrice
-                              ? { background: "var(--bg-subtle)", cursor: "not-allowed" }
-                              : undefined
+              return (
+                <div
+                  key={item.id}
+                  className="sku-item-card"
+                  onPointerDownCapture={() => {
+                    const rowId = item.id;
+                    lastPointerDownRowIdRef.current = rowId;
+                    window.setTimeout(() => {
+                      if (lastPointerDownRowIdRef.current === rowId) {
+                        lastPointerDownRowIdRef.current = null;
+                      }
+                    }, 150);
+                  }}
+                  onBlurCapture={(e) => {
+                    const related = e.relatedTarget as Node | null;
+                    if (related && e.currentTarget.contains(related)) return;
+                    const cardEl = e.currentTarget;
+                    const rowId = item.id;
+                    requestAnimationFrame(() => {
+                      const active = document.activeElement;
+                      if (active && cardEl.contains(active)) return;
+                      if (lastPointerDownRowIdRef.current === rowId) {
+                        lastPointerDownRowIdRef.current = null;
+                        return;
+                      }
+                      lastPointerDownRowIdRef.current = null;
+                      handleCommitRow(rowId, false);
+                    });
+                  }}
+                >
+                  <div className="row-between">
+                    <div className="row-gap" style={{ gap: 6 }}>
+                      {rowIsFilled ? (
+                        <span className="badge badge-neutral">Item #{currentFilledNumber}</span>
+                      ) : (
+                        <span className="badge badge-indigo">Baris Baru (Kosong)</span>
+                      )}
+                    </div>
+                    <div className="row-gap">
+                      <span className="tabular" style={{ fontWeight: 700, color: "var(--emerald)" }}>
+                        Netto: {formatRupiah(net)}
+                        {disc > 0 ? ` (Hemat ${eff.toFixed(0)}%)` : ""}
+                      </span>
+                      {items.length > 1 && (
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-soft-danger"
+                          onClick={() =>
+                            setItems((prev) => {
+                              delete filledOrderRef.current[item.id];
+                              const remaining = prev.filter((x) => x.id !== item.id);
+                              return remaining.length > 0
+                                ? remaining
+                                : [makeSaleDraft(defaultZeroScheme)];
+                            })
                           }
-                          value={item.priceText}
-                          onChange={(e) => {
-                            if (!lockedRowPrice) updateRow(item.id, { priceText: e.target.value });
-                          }}
-                          placeholder="Misal: 199000"
-                        />
-                      );
-                    })()}
+                        >
+                          <Trash2 size={13} />
+                        </button>
+                      )}
+                    </div>
                   </div>
-                </div>
 
-                {/* Optional SKU / Artikel, Warna, Size (hidden in SPG mode) */}
-                {!spgMode && (
-                  <>
-                    <div className="grid-3">
-                      <div className="field-group">
-                        <label className="field-label">SKU / Artikel (Opsional)</label>
-                        <input
-                          type="text"
-                          className="input"
-                          value={item.sku ?? ""}
-                          onChange={(e) => handleSaleSkuChange(item.id, e.target.value)}
-                          placeholder="Misal: A1BP8006WHTM"
-                        />
-                      </div>
+                  <div className="grid-3">
+                    <div className="field-group">
+                      <label className="field-label">Kategori</label>
+                      <select
+                        className="select"
+                        value={item.category}
+                        required={requireRowFields}
+                        onChange={(e) => {
+                          const cat = e.target.value as ProductCategory;
+                          updateRow(item.id, {
+                            category: cat,
+                            bucket: productCategoryDefaultBucket(cat),
+                          });
+                        }}
+                      >
+                        {(["SP", "H1", "COUNTER", "NEW_PRODUCT"] as ProductCategory[]).map((c) => (
+                          <option key={c} value={c}>
+                            {productCategoryLabel(c)}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div className="field-group">
+                      <label className="field-label">Quantity (Qty)</label>
+                      <input
+                        ref={(el) => {
+                          if (el) qtyInputRefs.current[item.id] = el;
+                          else delete qtyInputRefs.current[item.id];
+                        }}
+                        type="number"
+                        min={1}
+                        required={requireRowFields}
+                        className="input tabular"
+                        value={item.qtyText}
+                        onChange={(e) => updateRow(item.id, { qtyText: e.target.value })}
+                        placeholder="1"
+                      />
+                    </div>
+
+                    <div className="field-group">
+                      <label className="field-label">
+                        {spgMode ? "Harga (Rp)" : "Harga Bandrol Satuan (Rp)"}
+                      </label>
+                      {(() => {
+                        const rowResolved =
+                          !spgMode && item.sku?.trim()
+                            ? resolveSkuScan(item.sku, articles)
+                            : null;
+                        const rowMatch = rowResolved?.matchedArticle ?? null;
+                        const lockedRowPrice = Boolean(
+                          !spgMode && role === "SPG" && rowMatch && rowMatch.hargaDefault > 0
+                        );
+                        return (
+                          <input
+                            type="number"
+                            min={spgMode ? 1 : 0}
+                            required={requireRowFields}
+                            readOnly={lockedRowPrice}
+                            className="input tabular"
+                            style={
+                              lockedRowPrice
+                                ? { background: "var(--bg-subtle)", cursor: "not-allowed" }
+                                : undefined
+                            }
+                            value={item.priceText}
+                            onChange={(e) => {
+                              if (!lockedRowPrice) updateRow(item.id, { priceText: e.target.value });
+                            }}
+                            placeholder="Misal: 199000"
+                          />
+                        );
+                      })()}
+                    </div>
+                  </div>
+
+                  {/* Optional SKU / Artikel, Warna, Size (hidden in SPG mode) */}
+                  {!spgMode && (
+                    <>
+                      <div className="grid-3">
+                        <div className="field-group">
+                          <label className="field-label">SKU / Artikel (Opsional)</label>
+                          <input
+                            ref={(el) => {
+                              if (el) skuInputRefs.current[item.id] = el;
+                              else delete skuInputRefs.current[item.id];
+                            }}
+                            type="text"
+                            className="input"
+                            value={item.sku ?? ""}
+                            onChange={(e) => handleSaleSkuChange(item.id, e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter") {
+                                e.preventDefault();
+                                handleSkuEnter(item.id);
+                              }
+                            }}
+                            placeholder="Misal: A1BP8006WHTM"
+                          />
+                        </div>
                       <div className="field-group">
                         <label className="field-label">Warna (Opsional)</label>
                         <input
@@ -752,8 +945,9 @@ export function DailySalesPage({
                   </div>
                 </div>
               </div>
-            );
-          })}
+              );
+            });
+          })()}
         </div>
 
         <div className="grid-2">
